@@ -1,0 +1,7 @@
+wlearn-gen
+Copyright 2026 Anton Zemlyansky
+Apache-2.0. Original C11 implementation.
+PCG-XSH-RR algorithm: Melissa E. O'Neill (2014), https://www.pcg-random.org/
+Benchmark formula references and conventions are listed in README.md.
+The WebAssembly build includes Emscripten, compiler-rt and musl runtime code.
+Their licenses are included in licenses/.

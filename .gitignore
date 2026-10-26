@@ -1,0 +1,14 @@
+/build*/
+/temp/
+/js/csrc/
+/py/csrc/
+/js/wasm/
+/js/dist/
+/py/build/
+/py/dist/
+*.egg-info/
+*.so
+*.pyd
+__pycache__/
+.pytest_cache/
+node_modules/

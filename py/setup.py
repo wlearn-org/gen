@@ -1,0 +1,24 @@
+from pathlib import Path
+import shutil
+import sys
+from setuptools import Extension, setup
+
+here = Path(__file__).resolve().parent
+source = here.parent / "src"
+if source.is_dir():
+    (here / "csrc").mkdir(exist_ok=True)
+    for name in ("gen.c", "gen.h", "gen_table.c", "gen_table.h", "gen_internal.h", "gen_cloud.c", "gen_cloud.h", "gen_math.c"):
+        shutil.copyfile(source / name, here / "csrc" / name)
+setup(
+    ext_modules=[
+        Extension(
+            "wlearn_gen._native",
+            sources=["csrc/gen.c", "csrc/gen_table.c", "csrc/gen_cloud.c", "csrc/gen_math.c", "wlearn_gen/_native.c"],
+            include_dirs=["csrc"],
+            libraries=[] if sys.platform == "win32" else ["m"],
+            extra_compile_args=["/O2", "/std:c11"]
+            if sys.platform == "win32"
+            else ["-O2", "-std=c11"],
+        )
+    ]
+)
