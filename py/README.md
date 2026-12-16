@@ -3,7 +3,29 @@
 Reproducible synthetic datasets from one C11 implementation, available in browsers,
 Node.js and Python. Every draw contains features, targets and generator-specific truth.
 
-JavaScript (WASM; no compiler or Python required at install time):
+## Quick start
+
+### Python
+
+```sh
+python -m pip install wlearn-gen
+```
+
+```python
+from wlearn_gen import Generator
+
+generator = Generator('regression', n_features=8, n_informative=3,
+                      correlation=0.5, noise=0.2, seed=7)
+train = generator.sample(200, seed=1)
+test = generator.sample(100, seed=2)
+print(train['X'].shape, test['X'].shape)  # (200, 8) (100, 8)
+```
+
+### JavaScript
+
+```sh
+npm install @wlearn/gen
+```
 
 ```js
 const { Generator } = require('@wlearn/gen')
@@ -17,18 +39,6 @@ async function main() {
   console.log(train.X.rows, test.X.rows) // 200 100
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
-```
-
-Python:
-
-```python
-from wlearn_gen import Generator
-
-generator = Generator('regression', n_features=8, n_informative=3,
-                      correlation=0.5, noise=0.2, seed=7)
-train = generator.sample(200, seed=1)
-test = generator.sample(100, seed=2)
-print(train['X'].shape, test['X'].shape)  # (200, 8) (100, 8)
 ```
 
 The process seed fixes regression/classification coefficients or blob centres.

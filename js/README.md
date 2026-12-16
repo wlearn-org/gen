@@ -3,7 +3,13 @@
 Reproducible synthetic datasets from one C11 implementation, available in browsers,
 Node.js and Python. Every draw contains features, targets and generator-specific truth.
 
-JavaScript (WASM; no compiler or Python required at install time):
+## Quick start
+
+### JavaScript
+
+```sh
+npm install @wlearn/gen
+```
 
 ```js
 const { Generator } = require('@wlearn/gen')
@@ -19,7 +25,11 @@ async function main() {
 main().catch(error => { console.error(error); process.exitCode = 1 })
 ```
 
-Python:
+### Python
+
+```sh
+python -m pip install wlearn-gen
+```
 
 ```python
 from wlearn_gen import Generator
