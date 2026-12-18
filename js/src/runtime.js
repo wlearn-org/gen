@@ -22,4 +22,13 @@ function uint32(value, name) {
   return value
 }
 function plain(value) { return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype }
-module.exports = { engine, invalid, uint32, plain, registerHandle, unregisterHandle }
+function arrayOf(values, valid) {
+  if (!Array.isArray(values)) return false
+  // every(), some() and flat() skip array holes. Check each element before packing.
+  for (const value of values) if (!valid(value)) return false
+  return true
+}
+function finiteMatrix(values, rows, cols) {
+  return values?.length === rows && arrayOf(values, row => row?.length === cols && arrayOf(row, Number.isFinite))
+}
+module.exports = { engine, invalid, uint32, plain, arrayOf, finiteMatrix, registerHandle, unregisterHandle }

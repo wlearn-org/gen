@@ -82,3 +82,20 @@ test('all contamination modes report affected cells and leave input untouched', 
   assert.deepEqual((await contaminate(X, { rate: 0 })).X.data, Float64Array.from(X.flat()))
   await assert.rejects(contaminate([[NaN], [1]]), { code: 'ERR_VALIDATION' })
 })
+
+test('sparse arrays cannot stand in for dense inputs', async () => {
+  const invalid = { code: 'ERR_VALIDATION' }
+  await assert.rejects(ClusterGenerator.create([[1, ,]]), invalid)
+  await assert.rejects(ClusterGenerator.create([[0]], { covariances: new Array(1) }), invalid)
+  await assert.rejects(contaminate([[1, 2], [3, ,]]), invalid)
+  await assert.rejects(TableGenerator.create(new Array(1)), invalid)
+  await assert.rejects(TableGenerator.create([{ name: 'x' }, { name: 'y' }],
+    { correlation: [[1, ,], [0, 1]] }), invalid)
+})
+
+test('a large unrelated variance cannot hide an invalid covariance block', async () => {
+  for (const upper of [0, 2]) {
+    const covariances = [[[1e16, 0, 0], [0, 1, upper], [0, 2, 1]]]
+    await assert.rejects(ClusterGenerator.create([[0, 0, 0]], { covariances }), { code: 'ERR_VALIDATION' })
+  }
+})

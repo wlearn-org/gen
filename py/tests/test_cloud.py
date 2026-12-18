@@ -104,3 +104,17 @@ def test_cloud_native_wasm_parity():
             np.testing.assert_array_equal(
                 a["truth"]["affected"].ravel(), out["affected"]
             )
+
+
+def test_covariance_checks_are_local_to_each_pair_of_features():
+    import pytest
+
+    for upper in (0, 2):
+        bad = [[1e16, 0, 0], [0, 1, upper], [0, 2, 1]]
+        with pytest.raises(ValueError, match="covariance"):
+            ClusterGenerator([[0, 0, 0]], covariances=[bad])
+
+    singular = [[1e16, 0, 0], [0, 1, 2], [0, 2, 4]]
+    with ClusterGenerator([[0, 0, 0]], covariances=[singular]) as generator:
+        x = generator.sample(13)["X"]
+        np.testing.assert_array_equal(x[:, 2], 2 * x[:, 1])

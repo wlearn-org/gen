@@ -1,11 +1,11 @@
-const { engine, invalid, uint32, plain, registerHandle, unregisterHandle } = require('./runtime.js')
+const { engine, invalid, uint32, plain, arrayOf, finiteMatrix, registerHandle, unregisterHandle } = require('./runtime.js')
 const clone = value => JSON.parse(JSON.stringify(value))
 function fields(o, keys) {
   if (!plain(o) || Object.keys(o).some(k => !keys.includes(k))) throw invalid('Unknown configuration fields')
 }
 function finite(v) { return typeof v === 'number' && Number.isFinite(v) }
 function matrix(value, rows, cols) {
-  if (!Array.isArray(value) || value.length !== rows || value.some(r => !Array.isArray(r) || r.length !== cols || !r.every(finite))) throw invalid('Invalid finite matrix')
+  if (!finiteMatrix(value, rows, cols)) throw invalid('Invalid finite matrix')
   return Float64Array.from(value.flat())
 }
 function allocate(m, allocations, bytes, data) {
@@ -31,9 +31,10 @@ class ClusterGenerator {
     const data = matrix(centers, k, p)
     const covariances = options.covariances ?? Array.from({ length: k }, () => Array.from({ length: p }, (_, j) => Array.from({ length: p }, (_, a) => +(j === a))))
     if (!Array.isArray(covariances) || covariances.length !== k) throw invalid('Invalid covariances')
-    const covariance = Float64Array.from(covariances.flatMap(c => Array.from(matrix(c, p, p))))
+    const covariance = new Float64Array(k * p * p)
+    for (let i = 0; i < k; i++) covariance.set(matrix(covariances[i], p, p), i * p * p)
     const weights = options.weights ?? new Array(k).fill(1)
-    if (!Array.isArray(weights) || weights.length !== k || !weights.every(finite)) throw invalid('Invalid weights')
+    if (weights.length !== k || !arrayOf(weights, finite)) throw invalid('Invalid weights')
     const lines = options.lines ?? Array.from({ length: k }, () => new Array(p).fill(0))
     const lineData = matrix(lines, k, p), df = options.df ?? 0
     if (!finite(df)) throw invalid('df must be finite')

@@ -145,3 +145,17 @@ for (const noiseDistribution of ['laplace', 'logistic']) {
     } finally { g.dispose(); clean.dispose() }
   })
 }
+
+test('Node ES modules expose the same named API as CommonJS', async () => {
+  const entry = require.resolve(process.env.WLEARN_GEN_PACKAGE || '../js')
+  const esm = await import(require('node:url').pathToFileURL(entry).href)
+  for (const [name, value] of Object.entries(require(entry))) assert.equal(esm[name], value, name)
+})
+
+test('truth queries reject missing rows and coordinates', async () => {
+  const g = await Generator.create('regression', { nFeatures: 2, nInformative: 2 })
+  try {
+    assert.throws(() => g.mean([[1, ,]]), { code: 'ERR_VALIDATION' })
+    assert.throws(() => g.mean(new Array(1)), { code: 'ERR_VALIDATION' })
+  } finally { g.dispose() }
+})

@@ -3,7 +3,7 @@ const fields = ['nFeatures', 'nInformative', 'nClasses', 'noise', 'correlation',
 const extended = { sampling: 'balanced', noiseDistribution: 'gaussian', noiseSlope: 0, noiseDf: 5, intercept: 0, interaction: 0, classWeights: null }
 const distributions = ['gaussian', 'laplace', 'logistic', 'exponential', 'studentT']
 const cloneParams = p => ({ ...p, ...(Array.isArray(p.classWeights) ? { classWeights: p.classWeights.slice() } : {}) })
-const { engine, invalid, uint32, plain, registerHandle, unregisterHandle } = require('./runtime.js')
+const { engine, invalid, uint32, plain, arrayOf, finiteMatrix, registerHandle, unregisterHandle } = require('./runtime.js')
 class Generator {
   #module
   #ptr
@@ -31,7 +31,7 @@ class Generator {
     for (const key of ['noiseSlope', 'noiseDf', 'intercept', 'interaction']) {
       if (typeof opts[key] !== 'number' || !Number.isFinite(opts[key])) throw invalid(key + ' must be finite')
     }
-    if (opts.classWeights !== null && (!Array.isArray(opts.classWeights) || opts.classWeights.length < 1 || opts.classWeights.length > 128 || opts.classWeights.some(v => typeof v !== 'number' || !Number.isFinite(v)))) throw invalid('classWeights must be a finite number array')
+    if (opts.classWeights !== null && (!Array.isArray(opts.classWeights) || opts.classWeights.length < 1 || opts.classWeights.length > 128 || !arrayOf(opts.classWeights, Number.isFinite))) throw invalid('classWeights must be a finite number array')
     const m = await engine()
     const config = m._malloc(80)
     if (!config) throw new Error('Allocation failed')
@@ -84,7 +84,7 @@ class Generator {
     let data, rows
     if (Array.isArray(X)) {
       rows = X.length
-      if (!rows || X.some(row => !Array.isArray(row) || row.length !== cols || row.some(v => typeof v !== 'number' || !Number.isFinite(v)))) throw invalid('Expected a nonempty finite rectangular matrix with ' + cols + ' columns')
+      if (!rows || !finiteMatrix(X, rows, cols)) throw invalid('Expected a nonempty finite rectangular matrix with ' + cols + ' columns')
       if (rows * cols > 33554432) throw invalid('Truth query exceeds 256 MiB allocation limit')
       data = Float64Array.from(X.flat())
     } else {
@@ -152,4 +152,8 @@ class Generator {
     }
   }
 }
-module.exports = { Generator, generators: names, TableGenerator: require('./table.js').TableGenerator, ...require('./cloud.js') }
+exports.Generator = Generator
+exports.generators = names
+exports.TableGenerator = require('./table.js').TableGenerator
+exports.ClusterGenerator = require('./cloud.js').ClusterGenerator
+exports.contaminate = require('./cloud.js').contaminate

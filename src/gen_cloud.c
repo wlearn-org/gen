@@ -2,14 +2,16 @@
 #include "gen_internal.h"
 #include "gen_cloud.h"
 int wg_cholesky(const double *a, int p, double *l) {
-    double maximum = 0;
+    if (p < 1 || p > 128) return 0;
+    double sd[128];
     for (int j = 0; j < p; ++j) {
         if (!isfinite(a[j*p+j]) || a[j*p+j] < 0) return 0;
-        maximum = fmax(maximum, a[j*p+j]);
+        sd[j] = sqrt(a[j*p+j]);
     }
-    double tolerance = maximum * 1e-12;
     memset(l, 0, (size_t)p*p*sizeof(double));
     for (int j = 0; j < p; ++j) for (int k = 0; k <= j; ++k) {
+        /* Bound roundoff in this pair's units, independent of other variances. */
+        double tolerance = (sd[j] * 1e-12) * sd[k];
         double v = a[j*p+k];
         if (!isfinite(v) || !isfinite(a[k*p+j]) || fabs(v-a[k*p+j]) > tolerance) return 0;
         for (int i = 0; i < k; ++i) v -= l[j*p+i]*l[k*p+i];

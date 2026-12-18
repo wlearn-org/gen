@@ -1,4 +1,4 @@
-const { engine, invalid, uint32, plain, registerHandle, unregisterHandle } = require('./runtime.js')
+const { engine, invalid, uint32, plain, arrayOf, finiteMatrix, registerHandle, unregisterHandle } = require('./runtime.js')
 const distributions = ['normal', 'uniform', 'lognormal', 'exponential', 'poisson', 'binary', 'ordinal', 'categorical']
 const functions = ['linear', 'quadratic', 'sine', 'step', 'product']
 const mechanisms = ['none', 'mcar', 'mar', 'mnar']
@@ -23,11 +23,11 @@ class TableGenerator {
     known(options, ['correlation', 'targets'], 'table options')
     if (!Array.isArray(columns) || !columns.length || columns.length > 128) throw invalid('Expected 1..128 columns')
     const p = columns.length, names = columns.map(c => c?.name)
-    if (names.some(n => typeof n !== 'string' || !n.length) || new Set(names).size !== p) throw invalid('Column names must be nonempty and unique')
+    if (!arrayOf(names, n => typeof n === 'string' && n.length) || new Set(names).size !== p) throw invalid('Column names must be nonempty and unique')
     const targets = options.targets ?? []
-    if (!Array.isArray(targets) || targets.length >= p || new Set(targets).size !== targets.length || targets.some(n => !names.includes(n))) throw invalid('Invalid targets')
+    if (targets.length >= p || !arrayOf(targets, n => names.includes(n)) || new Set(targets).size !== targets.length) throw invalid('Invalid targets')
     const correlation = options.correlation ?? Array.from({ length: p }, (_, j) => Array.from({ length: p }, (_, k) => +(j === k)))
-    if (!Array.isArray(correlation) || correlation.length !== p || correlation.some(row => !Array.isArray(row) || row.length !== p || row.some(v => typeof v !== 'number' || !Number.isFinite(v)))) throw invalid('Expected a finite square correlation matrix')
+    if (!finiteMatrix(correlation, p, p)) throw invalid('Expected a finite square correlation matrix')
     const config = new ArrayBuffer(p * 64), view = new DataView(config)
     const effects = new Float64Array(p * p), weights = []
     const resolved = columns.map((c, j) => {
@@ -46,10 +46,10 @@ class TableGenerator {
       if (targets.includes(c.name) && (d === 7 || missing.rate !== 0)) throw invalid('Targets must be numeric and fully observed')
       let categories = c.categories, w = c.weights
       if (d >= 6) {
-        if (d === 7 && (!Array.isArray(categories) || categories.length < 2 || categories.length > 65536 || categories.some(v => typeof v !== 'string' || /[\uD800-\uDFFF]/u.test(v)) || new Set(categories).size !== categories.length)) throw invalid('Categorical columns need unique string categories')
+        if (d === 7 && (!Array.isArray(categories) || categories.length < 2 || categories.length > 65536 || !arrayOf(categories, v => typeof v === 'string' && !/[\uD800-\uDFFF]/u.test(v)) || new Set(categories).size !== categories.length)) throw invalid('Categorical columns need unique string categories')
         w = w ?? (d === 7 ? categories.map(() => 1) : null)
         if (!Array.isArray(w) || w.length < 2 || w.length > 65536 || (d === 7 && w.length !== categories.length)) throw invalid('Invalid category weights')
-        w.forEach(v => numeric(v, 'weight'))
+        for (const weight of w) numeric(weight, 'weight')
       } else if (categories !== undefined || w !== undefined) throw invalid('Categories/weights require a categorical or ordinal column')
       if (d === 6 && categories !== undefined) throw invalid('Ordinal columns use numeric codes and weights')
       const location = numeric(c.location ?? 0, 'location'), scale = numeric(c.scale ?? 1, 'scale'), rate = numeric(c.rate ?? 1, 'rate')
