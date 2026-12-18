@@ -186,8 +186,10 @@ must remain defined: for example Friedman 3 rejects a zero first coordinate.
 
 ## Mixed tables and missingness
 
-`TableGenerator` produces typed columns ready for Wlearn/Tranfi preprocessing.
-Numeric estimators still require that preprocessing step for string columns.
+`TableGenerator` produces typed columns. To pass them directly to Wlearn
+preprocessing, use `@wlearn/preprocess` 0.1.2 with `@wlearn/core` 0.3.3 in
+JavaScript or `wlearn[preprocess]` 0.4.0 in Python. Earlier versions accept
+dense numeric matrices. Encode string columns before fitting numeric estimators.
 
 ```python
 from wlearn_gen import TableGenerator
