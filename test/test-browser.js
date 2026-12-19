@@ -4,12 +4,16 @@ const http = require('node:http')
 const assert = require('node:assert/strict')
 const { chromium } = require(process.env.WLEARN_PLAYWRIGHT || '../../wlearn/node_modules/playwright')
 async function checkTasks(api = globalThis.gen) {
-  const multi = await api.sampleCatalog('classification', { params: { prevalence: [.7, .2, .1] }, sample: 8 })
-  const balanced = await api.sampleCatalog('blobs', { offset: 3, sample: 3 })
+  const multi = await api.sample('classification', 8, { prevalence: [.7, .2, .1], processSeed: 4, seed: 7 })
+  const balanced = await api.sample('blobs', 3, { offset: 3 })
   if (new Set(balanced.y).size !== 3 || Math.abs(multi.truth.classBalance.prevalence[2] - .1) > 1e-8) {
     throw Error('Multiclass or balanced blocks')
   }
-  const random = await api.fromCatalog('randomFunction')
+  const replay = await api.fromRecipe(multi.metadata.recipe)
+  try {
+    if (!replay.sample(8, { seed: 7 }).y.every((v, i) => v === multi.y[i])) throw Error('Recipe replay')
+  } finally { replay.dispose() }
+  const random = await api.create('randomFunction')
   try {
     let count = 0
     for await (const { data } of api.sweepGrid(random, { targetR2: [.5, 1], nonlinearity: [0, 1] }, { sample: 8 })) {
@@ -18,9 +22,9 @@ async function checkTasks(api = globalThis.gen) {
     }
     if (count !== 4 || !api.capabilities(random).queries.includes('mean')) throw Error('Grid')
   } finally { random.dispose() }
-  const sparse = await api.sampleCatalog('sparseClassification', { sample: 12, offset: 1 })
-  const missing = await api.sampleCatalog('missingnessShift', { params: { target: 1, domain: 'target' } })
-  const rare = await api.sampleCatalog('classification', { params: { prevalence: .001 }, offset: 0 })
+  const sparse = await api.sample('sparseClassification', 12, { offset: 1 })
+  const missing = await api.sample('missingnessShift', { target: 1, domain: 'target' })
+  const rare = await api.sample('classification', { prevalence: .001, offset: 0 })
   if (sparse.X.indptr[12] !== 120 || !Number.isNaN(missing.X.data[1]) ||
       Math.abs(rare.truth.classBalance.prevalence - .001) > 1e-12) throw Error('CSR, shifts or calibration')
   const controlled = await api.Generator.create('regression', { shuffleSeed: 1, targetR2: .5 })

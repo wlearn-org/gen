@@ -114,9 +114,9 @@ async function controls() {
 }
 void controls
 
-import { FunctionGenerator, SparseGenerator, ShiftGenerator, fromCatalog, sampleCatalog, capabilities, sweepGrid } from '../js'
+import { FunctionGenerator, SparseGenerator, ShiftGenerator, create, sample, fromRecipe, capabilities, sweepGrid } from '../js'
 async function designs() {
-  const f = await fromCatalog('randomBoundary', { strength: 3 })
+  const f = await create('randomBoundary', { strength: 3 })
   const copy = await FunctionGenerator.fromRecipe(f.recipe)
   copy.contributions(f.sample(3).X)
   const s = await SparseGenerator.create({ distribution: 'powerLaw', density: .01 })
@@ -127,20 +127,37 @@ async function designs() {
     values.target.toFixed(2)
     data.truth.originalLabels.slice()
   }
-  const multi = await sampleCatalog('classification', { params: { prevalence: [.4, .4, .2] } })
+  const multi = await sample('classification', { prevalence: [.4, .4, .2] })
   const balance = multi.truth.classBalance
   if (balance && balance.prevalence instanceof Float64Array) balance.prevalence.slice()
-  const rare = await sampleCatalog('classification', { params: { prevalence: .001 }, sample: 40, offset: 0 })
+  const rare = await sample('classification', 40, { prevalence: .001, offset: 0 })
   rare.truth.classBalance?.bayesError.toFixed(3)
-  const churn = await sampleCatalog('shortcutShift')
+  const reusable = await fromRecipe(rare.metadata.recipe)
+  reusable.probabilities(rare.X)
+  const series = await sample('electricity', { history: 16, horizon: 4, levels: [.3] })
+  const replayed = await fromRecipe(series.metadata.recipe)
+  replayed.sample({ history: 20, horizon: 2 }).inputs.history
+  const sparse = await sample('sparseRegression', 100, { seed: 1, processSeed: 7 })
+  sparse.X.indptr.slice()
+  await sample('regression', 100, { targetR2: .8, processSeed: 42, seed: 5 })
+  await sample('uplift', 17, { interventions: { treatment: 1 } })
+  await sample('ranking', [4, 3], { offset: 2 })
+  await sample('shortcutShift', 4, { domain: 'target' })
+  // @ts-expect-error no process seed for fixed formulas
+  await sample('moons', 5, { processSeed: 1 })
+  // @ts-expect-error series windows use named settings
+  await sample('electricity', 4)
+  // @ts-expect-error interventions are table-specific
+  await sample('regression', { interventions: { treatment: 1 } })
+  const churn = await sample('shortcutShift')
   churn.truth.flipProbability.slice()
-  await sampleCatalog('contaminate', { sample: [[1], [2]] })
+  await sample('contaminate', [[1], [2]])
   // @ts-expect-error classification takes strength
   await FunctionGenerator.create({ task: 'classification', targetR2: .4 })
   // @ts-expect-error ranking requires query sizes
-  await sampleCatalog('ranking', { sample: 100 })
+  await sample('ranking', 100)
   // @ts-expect-error contamination needs a matrix
-  await sampleCatalog('contaminate')
-  for (const g of [copy, f, s, shift]) g.dispose()
+  await sample('contaminate')
+  for (const g of [copy, f, s, shift, reusable, replayed]) g.dispose()
 }
 void designs

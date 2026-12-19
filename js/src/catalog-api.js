@@ -1,22 +1,31 @@
 const { entries, preset } = require('./catalog.js')
-const { plain, fields, invalid } = require('./runtime.js')
+const { plain, invalid, uint32 } = require('./runtime.js')
 
 function entry(name) {
   if (typeof name !== 'string' || !Object.hasOwn(entries, name)) throw invalid('Unknown catalog entry')
   return entries[name]
 }
 
-// Resolve a named example once. Keep process validation and recipe versions
-// with each existing constructor, including the two derived factories.
 function catalogAPI(api) {
+  // Presets such as electricity, uplift and bayesError resolve to the recipe
+  // of their underlying generator. Replay must never reapply preset defaults.
   const constructors = {
+    table: api.TableGenerator, clusters: api.ClusterGenerator, survival: api.SurvivalGenerator,
     drift: api.DriftGenerator, grouped: api.GroupedGenerator, sequence: api.SequenceGenerator,
     ranking: api.RankingGenerator, longitudinal: api.LongitudinalGenerator, series: api.SeriesGenerator,
     function: api.FunctionGenerator, sparse: api.SparseGenerator, shift: api.ShiftGenerator
   }
-  async function fromCatalog(name, overrides = {}) {
-    const { generator } = entry(name)
+  async function fromRecipe(recipe) {
+    const name = recipe?.generator
+    if (api.generators.includes(name)) return api.Generator.fromRecipe(recipe)
+    if (typeof name !== 'string' || !Object.hasOwn(constructors, name)) throw invalid('Unknown recipe generator')
+    return constructors[name].fromRecipe(recipe)
+  }
+
+  async function create(name, overrides = {}) {
+    const { generator, processSeed } = entry(name)
     const p = preset(name, generator, overrides)
+    if (!processSeed && Object.hasOwn(p, 'seed')) throw invalid(name + ' has no process seed')
     switch (generator) {
       case 'dense': return api.Generator.create(name, p)
       case 'table': {
@@ -36,33 +45,49 @@ function catalogAPI(api) {
         const { coefficients, ...options } = p
         return api.SurvivalGenerator.create(coefficients, options)
       }
-      case 'contaminate': throw invalid('Use sampleCatalog with a matrix for contamination')
+      case 'contaminate': throw invalid('Use sample with a matrix for contamination')
       default: return constructors[generator].create(p)
     }
   }
 
-  async function sampleCatalog(name, options = {}) {
-    fields(options, ['params', 'sample', 'seed', 'offset'])
-    const { unit, sample: defaults } = entry(name)
-    const { params = {}, seed = 0, sample, offset } = options
-    if (unit === 'matrix') {
-      if (sample == null || offset !== undefined || !plain(params) || Object.hasOwn(params, 'seed')) {
-        throw invalid('Contamination requires a matrix, with seed provided separately')
-      }
-      return api.contaminate(sample, { ...preset(name, 'contaminate', params), seed })
+  async function sample(name, size, options) {
+    const { unit, generator, sample: defaults } = entry(name)
+    // A dense matrix descriptor is also a plain object. In the matrix slot
+    // it always supplies data, even when the caller omits all options.
+    if (unit !== 'matrix' && plain(size)) {
+      if (options !== undefined) throw invalid('Pass options only once')
+      options = size
+      size = undefined
     }
-    const draw = offset === undefined ? { seed } : { seed, offset }
-    const g = await fromCatalog(name, params)
-    try {
-      if (unit === 'ticks') {
-        if (sample !== undefined) fields(sample, ['history', 'horizon', 'levels'])
-        return g.sample({ ...defaults, ...sample, ...draw })
+    if (options === undefined) options = {}
+    if (!plain(options)) throw invalid('Expected sample options')
+    const { seed = 0, processSeed, offset, ...params } = options
+    const draw = { seed: uint32(seed, 'seed') }
+    if (unit === 'matrix') {
+      if (size == null || processSeed !== undefined || offset !== undefined) {
+        throw invalid('Contamination requires a matrix without offset or processSeed')
       }
-      const size = sample === undefined ? defaults.nSamples ?? defaults.groupSizes ?? defaults.pairs : sample
+      return api.contaminate(size, { ...preset(name, generator, params), ...draw })
+    }
+    if (processSeed !== undefined) params.seed = processSeed
+    if (offset !== undefined) draw.offset = uint32(offset, 'offset')
+    if (unit === 'ticks' && size !== undefined) throw invalid('Use history and horizon for a series')
+    const keys = unit === 'ticks' ? ['history', 'horizon', 'levels']
+      : generator === 'table' || generator === 'uplift' ? ['interventions'] : []
+    for (const key of keys) {
+      if (Object.hasOwn(params, key)) {
+        draw[key] = params[key]
+        delete params[key]
+      }
+    }
+    const g = await create(name, params)
+    try {
+      if (unit === 'ticks') return g.sample({ ...defaults, ...draw })
+      if (size === undefined) size = defaults.nSamples ?? defaults.groupSizes ?? defaults.pairs
       return g.sample(size, draw)
     } finally { g.dispose() }
   }
-  return { fromCatalog, sampleCatalog }
+  return { create, sample, fromRecipe }
 }
 
 module.exports = { catalogAPI }

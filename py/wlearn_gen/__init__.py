@@ -472,7 +472,7 @@ from ._benchmarks import (  # noqa: E402,F401
     GroupedGenerator,
     LongitudinalGenerator,
 )
-from ._catalog import catalog, capabilities, from_catalog, sample_catalog  # noqa: E402,F401
+from ._catalog import catalog, capabilities, create, sample, from_recipe  # noqa: E402,F401
 from ._series import SeriesGenerator  # noqa: E402,F401
 from ._table import TableGenerator  # noqa: E402,F401
 from ._cloud import ClusterGenerator, contaminate  # noqa: E402,F401

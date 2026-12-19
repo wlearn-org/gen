@@ -113,16 +113,16 @@ test('largest feature width and isolated delayed channels in WASM', async () => 
   } finally { g.dispose(); s.dispose() }
 })
 
-const { fromCatalog, sampleCatalog, catalog, capabilities, sweepGrid, FunctionGenerator,
+const { create, sample, catalog, capabilities, sweepGrid, FunctionGenerator,
   SparseGenerator, ShiftGenerator } = require(process.env.WLEARN_GEN_PACKAGE || '../js')
 
 test('catalog entries construct, sample and declare truth and offset units', async () => {
   for (const [name, entry] of Object.entries(catalog())) {
     const matrix = entry.unit === 'matrix'
-    const d = await sampleCatalog(name, matrix ? { sample: Array.from({ length: 60 }, (_, i) => [i, i + 1]) } : {})
+    const d = await sample(name, matrix ? Array.from({ length: 60 }, (_, i) => [i, i + 1]) : {})
     for (const key of entry.truth) assert.ok(key in d.truth, name + '.' + key)
     if (matrix) continue
-    const g = await fromCatalog(name)
+    const g = await create(name)
     try {
       const caps = capabilities(g)
       assert.deepEqual(d.metadata.recipe, g.recipe)
@@ -131,10 +131,10 @@ test('catalog entries construct, sample and declare truth and offset units', asy
       assert.equal(caps.offsetUnit, entry.unit)
     } finally { g.dispose() }
   }
-  await assert.rejects(sampleCatalog('contaminate'), invalid)
-  await assert.rejects(fromCatalog('contaminate'), invalid)
-  await assert.rejects(fromCatalog('constructor'), invalid)
-  await assert.rejects(sampleCatalog('arma', { sample: { seed: 1 } }), invalid)
+  await assert.rejects(sample('contaminate'), invalid)
+  await assert.rejects(create('contaminate'), invalid)
+  await assert.rejects(create('constructor'), invalid)
+  await assert.rejects(sample('arma', { sample: { seed: 1 } }), invalid)
 })
 
 test('absolute rows concatenate across all dense families and preserve nuisance prefixes', async () => {
@@ -154,7 +154,7 @@ test('absolute rows concatenate across all dense families and preserve nuisance 
   for (const name of ['classification', 'regression']) {
     const base = name === 'classification'
       ? { prevalence: .07, strength: 3, labelTransition: [[.9, .1], [.8, .2]] } : { targetR2: .4 }
-    const draw = nFeatures => sampleCatalog(name, { params: { ...base, nFeatures }, sample: 200, seed: 42, offset: 17 })
+    const draw = nFeatures => sample(name, 200, { ...base, nFeatures, seed: 42, offset: 17 })
     const a = await draw(5), b = await draw(25)
     assert.deepEqual(a.y, b.y)
     assert.deepEqual(a.X.data, b.X.data.filter((_, i) => i % 25 < 5))
@@ -183,7 +183,7 @@ test('factorial sweeps vary seeds fastest and leave the parent unchanged', async
 
 test('design replay, score decomposition, sparse structure, shift masks and bounds', async () => {
   for (const name of ['randomFunction', 'randomBoundary', 'sparseRegression', 'sparseClassification', 'missingnessShift']) {
-    const g = await fromCatalog(name)
+    const g = await create(name)
     const replay = await g.constructor.fromRecipe(g.recipe)
     try {
       const d = g.sample(31, { seed: 3, offset: 13 })
@@ -287,4 +287,75 @@ test('mutating a sweep result cannot relabel a later replicate', async () => {
     const second = (await runs.next()).value
     assert.deepEqual(second.values.labelTransition, second.data.metadata.recipe.params.labelTransition)
   } finally { await runs.return(); g.dispose() }
+})
+
+test('one-off draws, reusable processes and JSON recipes agree across the catalog', async () => {
+  const gen = require(process.env.WLEARN_GEN_PACKAGE || '../js')
+  const reserved = ['seed', 'processSeed', 'offset', 'history', 'horizon', 'levels', 'interventions', 'domain']
+  for (const [name, entry] of Object.entries(gen.catalog())) {
+    assert.deepEqual(reserved.filter(key => Object.hasOwn(entry.params, key)), [], name)
+    if (name === 'contaminate') {
+      const X = (await gen.sample('moons', 40)).X
+      assert.deepEqual(await gen.sample(name, X, { seed: 33 }), await gen.contaminate(X, { ...entry.params, seed: 33 }))
+      continue
+    }
+    const ticks = entry.unit === 'ticks'
+    const size = entry.sample.groupSizes ?? 9
+    const draw = { seed: 13, offset: 2 }
+    if (ticks) Object.assign(draw, { history: 16, horizon: 4, levels: [.2, .8] })
+    if (name === 'uplift') draw.interventions = { treatment: 1 }
+    const params = entry.processSeed ? { seed: 67 } : entry.generator === 'shift' ? { domain: 'target' } : {}
+    const opts = entry.processSeed ? { ...draw, processSeed: 67 } : { ...draw, ...params }
+    const data = ticks ? await gen.sample(name, opts) : await gen.sample(name, size, opts)
+    const process = await gen.create(name, params)
+    const replay = await gen.fromRecipe(JSON.parse(JSON.stringify(data.metadata.recipe)))
+    try {
+      for (const g of [process, replay]) {
+        assert.deepEqual(ticks ? g.sample(draw) : g.sample(size, draw), data, name)
+      }
+    } finally { process.dispose(); replay.dispose() }
+  }
+})
+
+test('draw seeds and process seeds are independent and invalid combinations fail', async () => {
+  const gen = require(process.env.WLEARN_GEN_PACKAGE || '../js')
+  const seeded = Object.entries(gen.catalog()).filter(([, p]) => p.processSeed).map(([name]) => name)
+  assert.deepEqual(seeded.sort(), ['blobs', 'classification', 'randomBoundary', 'randomFunction',
+    'regression', 'sparseClassification', 'sparseRegression'])
+  for (const name of seeded) {
+    const g = await gen.create(name)
+    try {
+      const d = await gen.sample(name, 100, { seed: 5 })
+      assert.deepEqual(d, g.sample(100, { seed: 5 }))
+      assert.deepEqual(d, await gen.sample(name, { seed: 5, processSeed: 0 }))
+      assert.notDeepEqual(d.metadata.recipe, (await gen.sample(name, 100, { processSeed: 5 })).metadata.recipe)
+    } finally { g.dispose() }
+  }
+  assert.equal((await gen.sample('electricity', { horizon: 6 })).metadata.history, 336)
+  for (const args of [
+    ['moons', 10, { processSeed: 1 }], ['electricity', 8], ['survival', { history: 5 }],
+    ['table', { domain: 'source' }], ['ranking', 9], ['regression', { interventions: {} }],
+    ['contaminate', [[1], [2]], { offset: 0 }], ['contaminate', [[1], [2]], { processSeed: 0 }],
+    ['regression', { seed: 7 }, { seed: 4 }], ['moons', 4, null], ['moons', { seed: -1 }]
+  ]) await assert.rejects(gen.sample(...args), invalid)
+  for (const generator of ['constructor', 'dense', 'electricity', 'uplift', 'contaminate', null]) {
+    await assert.rejects(gen.fromRecipe({ generator, params: {}, version: 1 }), invalid)
+  }
+  await assert.rejects(gen.fromRecipe(null), invalid)
+})
+
+test('one-off draws release the generator on success and validation failure', async () => {
+  const dispose = Generator.prototype.dispose
+  const released = []
+  Generator.prototype.dispose = function () {
+    released.push(this)
+    return dispose.call(this)
+  }
+  try {
+    const d = await sample('regression', 5)
+    await assert.rejects(sample('regression', 0), invalid)
+    assert.equal(released.length, 2)
+    for (const g of released) assert.throws(() => g.sample(2), { code: 'ERR_DISPOSED' })
+    assert.equal(d.y.length, 5)
+  } finally { Generator.prototype.dispose = dispose }
 })

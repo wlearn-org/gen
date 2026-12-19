@@ -1,4 +1,4 @@
-const { fromCatalog, capabilities, sampleCatalog } = require(process.env.WLEARN_GEN_PACKAGE || '../js')
+const { create, capabilities, sample } = require(process.env.WLEARN_GEN_PACKAGE || '../js')
 async function main() {
   const cases = []
   for (const [name, params] of [
@@ -14,9 +14,10 @@ async function main() {
     ...['shortcut', 'covariate', 'concept', 'label', 'corruption', 'missingness', 'extrapolation']
       .map(kind => [kind + 'Shift', { domain: 'target' }])
   ]) {
-    const g = await fromCatalog(name, params)
+    const g = await create(name, params)
     try {
-      const d = await sampleCatalog(name, { params, sample: 37, seed: 42, offset: 77 })
+      const { seed: processSeed, ...options } = params
+      const d = await sample(name, 37, { ...options, processSeed, seed: 42, offset: 77 })
       const credit = g.contributions?.(d.X)
       cases.push({ name, d, credit, capabilities: capabilities(g) })
     } finally { g.dispose() }

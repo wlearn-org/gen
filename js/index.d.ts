@@ -152,6 +152,7 @@ export declare class RankingGenerator {
 }
 
 export interface CatalogEntry {
+  processSeed?: true
   generator: 'dense' | 'table' | 'clusters' | 'contaminate' | 'bayesError' | 'uplift' | 'survival' | 'ranking' | 'series' | 'drift' | 'sequence' | 'grouped' | 'longitudinal' | 'function' | 'sparse' | 'shift'
   task: string
   unit: 'rows' | 'queries' | 'matrix' | 'ticks' | 'pairs' | 'groups'
@@ -430,11 +431,27 @@ type CatalogParams<N extends string> =
   N extends 'thresholdDrift' ? Partial<ThresholdDrift> :
   N extends 'covariateDrift' ? Partial<CovariateDrift> :
   N extends 'drift' ? DefaultDrift : Record<string, unknown>
-export declare function fromCatalog<N extends string>(name: Exclude<N, 'contaminate'>, overrides?: CatalogParams<N>): Promise<CatalogProcess<N>>
-export declare function sampleCatalog(name: 'contaminate', options: {
-  sample: MatrixInput; seed?: number; params?: Omit<ContaminationOptions, 'seed'>
-}): ReturnType<typeof contaminate>
-export declare function sampleCatalog<N extends string>(name: Exclude<N, 'contaminate'>, options?: DrawOptions & {
-  params?: CatalogParams<N>
-  sample?: N extends SeriesPreset ? Partial<Omit<SeriesSample, 'seed' | 'offset'>> : Parameters<CatalogProcess<N>['sample']>[0]
-}): Promise<ReturnType<CatalogProcess<N>['sample']>>
+type SeededName = 'classification' | 'regression' | 'blobs' | 'randomFunction' | 'randomBoundary' |
+  'sparseRegression' | 'sparseClassification'
+type WithoutSeed<T> = T extends unknown ? Omit<T, 'seed'> : never
+type SampleOptions<N extends string> = object & WithoutSeed<NonNullable<CatalogParams<N>>> & DrawOptions &
+  (N extends SeededName ? { processSeed?: number } : {}) &
+  (N extends SeriesPreset ? Partial<SeriesSample> :
+    CatalogProcess<N> extends TableGenerator ? { interventions?: Record<string, number> } : {})
+
+export declare function create<N extends string>(
+  name: Exclude<N, 'contaminate'>,
+  options?: N extends SeededName ? CatalogParams<N> : WithoutSeed<CatalogParams<N>>
+): Promise<CatalogProcess<N>>
+export declare function sample(name: 'contaminate', X: MatrixInput, options?: ContaminationOptions): ReturnType<typeof contaminate>
+export declare function sample<N extends string>(
+  name: Exclude<N, 'contaminate'>, options?: SampleOptions<N>
+): Promise<ReturnType<CatalogProcess<N>['sample']>>
+export declare function sample<N extends string>(
+  name: Exclude<N, 'contaminate' | SeriesPreset>,
+  size: Parameters<CatalogProcess<N>['sample']>[0], options?: SampleOptions<N>
+): Promise<ReturnType<CatalogProcess<N>['sample']>>
+
+type Restored<R extends Process['recipe'], G extends Process = Process> =
+  G extends Process ? R extends G['recipe'] ? R extends DriftRecipe ? DriftGenerator<R> : G : never : never
+export declare function fromRecipe<R extends Process['recipe']>(recipe: R): Promise<Restored<R>>

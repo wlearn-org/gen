@@ -1,6 +1,6 @@
 const os = require('node:os')
 const { performance } = require('node:perf_hooks')
-const { Generator, generators, TableGenerator, ClusterGenerator, SurvivalGenerator, RankingGenerator, SeriesGenerator, SequenceGenerator, DriftGenerator, GroupedGenerator, LongitudinalGenerator, fromCatalog, contaminate } = require(process.env.WLEARN_GEN_PACKAGE || '../js')
+const { Generator, generators, TableGenerator, ClusterGenerator, SurvivalGenerator, RankingGenerator, SeriesGenerator, SequenceGenerator, DriftGenerator, GroupedGenerator, LongitudinalGenerator, create, contaminate } = require(process.env.WLEARN_GEN_PACKAGE || '../js')
 async function main() {
   const results = []
   for (const name of generators) {
@@ -21,7 +21,7 @@ async function main() {
   }
   const columns = [...Array.from({ length: 8 }, (_, i) => ({ name: 'x' + i })), { name: 'city', distribution: 'categorical', categories: ['Paris', '東京', ''] }, { name: 'y', parents: { x0: 2, x1: 1 }, scale: .2 }]
   const cases = [
-    ...['randomFunction', 'randomBoundary', 'sparseRegression', 'sparseClassification', 'shortcutShift'].map(name => [name, () => fromCatalog(name)]),
+    ...['randomFunction', 'randomBoundary', 'sparseRegression', 'sparseClassification', 'shortcutShift'].map(name => [name, () => create(name)]),
     ['survival', () => SurvivalGenerator.create([.6, -.4], { shape: 1.4, scale: 4, censoring: [2, 8] })],
     ['uplift', () => TableGenerator.uplift()],
     ['bayes_error', () => ClusterGenerator.fromBayesError(.1, { nFeatures: 4 })],

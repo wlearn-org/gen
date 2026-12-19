@@ -18,7 +18,7 @@ from wlearn_gen import (
     LongitudinalGenerator,
     contaminate,
     generators,
-    from_catalog,
+    create,
     __version__,
 )
 
@@ -58,7 +58,7 @@ columns = [dict(name=f"x{i}") for i in range(8)] + [
     dict(name="y", parents={"x0": 2, "x1": 1}, scale=0.2),
 ]
 for name, g in [
-    *((name, from_catalog(name)) for name in ("randomFunction", "randomBoundary", "sparseRegression", "sparseClassification", "shortcutShift")),
+    *((name, create(name)) for name in ("randomFunction", "randomBoundary", "sparseRegression", "sparseClassification", "shortcutShift")),
     ("survival", SurvivalGenerator([.6, -.4], shape=1.4, scale=4, censoring=[2, 8])),
     ("uplift", TableGenerator.uplift()),
     ("bayes_error", ClusterGenerator.from_bayes_error(.1, n_features=4)),

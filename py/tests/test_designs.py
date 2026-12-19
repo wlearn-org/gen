@@ -19,8 +19,8 @@ from wlearn_gen import (
     ShiftGenerator,
     capabilities,
     catalog,
-    from_catalog,
-    sample_catalog,
+    create,
+    sample,
     sweep_grid,
     generators,
 )
@@ -33,18 +33,18 @@ def snake(name):
 def test_catalog():
     for name, example in catalog().items():
         if name == "contaminate":
-            d = sample_catalog(name, sample=np.arange(200).reshape(100, 2))
+            d = sample(name, np.arange(200).reshape(100, 2))
         else:
-            d = sample_catalog(name)
-            with from_catalog(name) as g:
+            d = sample(name)
+            with create(name) as g:
                 assert g.recipe == d["metadata"]["recipe"]
                 for method in capabilities(g)["queries"]:
                     assert callable(getattr(g, snake(method)))
         assert all(snake(k) in d["truth"] for k in example["truth"]), name
     with pytest.raises(ValueError):
-        sample_catalog("contaminate")
+        sample("contaminate")
     with pytest.raises(ValueError):
-        sample_catalog("volatility", sample={"seed": 3})
+        sample("volatility", sample={"seed": 3})
 
 
 def test_design_parity():
@@ -81,7 +81,7 @@ def test_design_parity():
     for case in cases:
         d = case["d"]
         with (
-            from_catalog(case["name"]) as base,
+            create(case["name"]) as base,
             type(base).from_recipe(d["metadata"]["recipe"]) as g,
         ):
             data = g.sample(37, seed=42, offset=77)
@@ -313,7 +313,7 @@ def test_factorial_order_and_invalid():
             next(sweep_grid(g, {"seed": [1], "seed.0": [1]}, sample=1))
     with pytest.raises(RuntimeError):
         g.sample(1)
-    for create in (
+    for invalid in (
         lambda: FunctionGenerator(nonLinearity=0.1),
         lambda: SparseGenerator(density=True),
         lambda: FunctionGenerator(family="additive", max_interaction=2),
@@ -322,7 +322,7 @@ def test_factorial_order_and_invalid():
         lambda: Generator("classification", n_classes=3, strength=1),
     ):
         with pytest.raises(ValueError):
-            create()
+            invalid()
 
 
 def test_null_signal_and_offset_grid():
@@ -452,3 +452,105 @@ def test_multiclass_softmax(classes, width, rho, sd):
 def test_multiclass_invalid(invalid):
     with pytest.raises(ValueError):
         Generator("classification", **invalid)
+
+
+def test_unified_draws_and_recipe_replay():
+    import wlearn_gen as gen
+
+    reserved = {
+        "seed",
+        "processSeed",
+        "offset",
+        "history",
+        "horizon",
+        "levels",
+        "interventions",
+        "domain",
+    }
+    for name, entry in gen.catalog().items():
+        assert not reserved.intersection(entry["params"])
+        if name == "contaminate":
+            X = gen.sample("moons", 40)["X"]
+            np.testing.assert_equal(
+                gen.sample(name, X, seed=33),
+                gen.contaminate(X, seed=33, **entry["params"]),
+            )
+            continue
+        draw = dict(seed=13, offset=2)
+        args = (entry["sample"].get("groupSizes", 9),)
+        if entry["unit"] == "ticks":
+            args = ()
+            draw.update(history=16, horizon=4, levels=[0.2, 0.8])
+        if name == "uplift":
+            draw["interventions"] = {"treatment": 1}
+        params = dict(domain="target") if entry["generator"] == "shift" else {}
+        options = params
+        if entry.get("processSeed"):
+            params, options = dict(seed=67), dict(process_seed=67)
+        d = gen.sample(name, *args, **draw, **options)
+        recipe = json.loads(json.dumps(d["metadata"]["recipe"]))
+        with gen.create(name, **params) as g, gen.from_recipe(recipe) as replay:
+            np.testing.assert_equal(d, g.sample(*args, **draw))
+            np.testing.assert_equal(d, replay.sample(*args, **draw))
+
+
+def test_one_off_seeds_and_bad_options():
+    import wlearn_gen as gen
+
+    seeded = {k for k, v in gen.catalog().items() if v.get("processSeed")}
+    assert seeded == {
+        "regression",
+        "classification",
+        "blobs",
+        "randomFunction",
+        "randomBoundary",
+        "sparseRegression",
+        "sparseClassification",
+    }
+    for name in seeded:
+        with gen.create(name) as g:
+            data = gen.sample(name, 100, seed=5)
+            np.testing.assert_equal(data, g.sample(100, seed=5))
+            np.testing.assert_equal(data, gen.sample(name, seed=5, process_seed=0))
+            assert gen.sample(name, process_seed=5)["metadata"]["recipe"] != g.recipe
+    assert gen.sample("electricity", horizon=6)["metadata"]["history"] == 336
+    for name, n, options in [
+        ("moons", 10, {"process_seed": 1}),
+        ("electricity", 8, {}),
+        ("survival", None, {"history": 5}),
+        ("table", None, {"domain": "source"}),
+        ("ranking", 9, {}),
+        ("regression", 9, {"interventions": {}}),
+        ("contaminate", [[1], [2]], {"offset": 0}),
+        ("contaminate", [[1], [2]], {"process_seed": 0}),
+        ("moons", None, {"seed": -1}),
+    ]:
+        with pytest.raises(ValueError):
+            gen.sample(name, n, **options)
+    for generator in ("dense", "electricity", "uplift", "contaminate", [], None):
+        with pytest.raises(ValueError):
+            gen.from_recipe(dict(generator=generator, params={}, version=1))
+    with pytest.raises(ValueError):
+        gen.from_recipe(None)
+
+
+def test_one_off_releases_generator(monkeypatch):
+    from wlearn_gen import _catalog
+
+    # Retain the handles so destruction cannot mask a missing context exit.
+    handles = []
+
+    def track(*args, **kwargs):
+        g = create(*args, **kwargs)
+        handles.append(g)
+        return g
+
+    monkeypatch.setattr(_catalog, "create", track)
+    d = sample("regression", 5)
+    with pytest.raises(ValueError):
+        sample("regression", 0)
+    assert len(handles) == 2
+    for g in handles:
+        with pytest.raises(RuntimeError, match="disposed"):
+            g.sample(2)
+    assert d["y"].shape == (5,)

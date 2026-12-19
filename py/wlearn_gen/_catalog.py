@@ -69,37 +69,27 @@ def _keywords(params):
     return {re.sub(r"([A-Z])", r"_\1", k).lower(): v for k, v in params.items()}
 
 
-def from_catalog(name, **overrides):
-    """Construct a process by catalog name using Python constructor keywords."""
+def _process_types():
+    # Constructors import catalog defaults while the package is loading.
     from . import (
-        Generator,
-        TableGenerator,
         ClusterGenerator,
-        SeriesGenerator,
-        RankingGenerator,
-        SurvivalGenerator,
-        SequenceGenerator,
         DriftGenerator,
+        FunctionGenerator,
         GroupedGenerator,
         LongitudinalGenerator,
-        SparseGenerator,
-        FunctionGenerator,
+        RankingGenerator,
+        SequenceGenerator,
+        SeriesGenerator,
         ShiftGenerator,
+        SparseGenerator,
+        SurvivalGenerator,
+        TableGenerator,
     )
 
-    kind = _entry(name)["generator"]
-    if kind == "contaminate":
-        raise ValueError("Use sample_catalog with a matrix for contamination")
-    if kind == "dense":
-        return Generator(name, **overrides)
-    if kind == "series":
-        return SeriesGenerator.preset(name, **overrides)
-    if kind == "table":
-        return TableGenerator.preset(name, **overrides)
-    constructor = {
-        "uplift": TableGenerator.uplift,
+    return {
+        "table": TableGenerator,
         "clusters": ClusterGenerator,
-        "bayesError": ClusterGenerator.from_bayes_error,
+        "series": SeriesGenerator,
         "survival": SurvivalGenerator,
         "ranking": RankingGenerator,
         "sequence": SequenceGenerator,
@@ -109,37 +99,85 @@ def from_catalog(name, **overrides):
         "function": FunctionGenerator,
         "sparse": SparseGenerator,
         "shift": ShiftGenerator,
-    }[kind]
-    params = _keywords(_entry(name)["params"])
-    return constructor(**(params | overrides))
+    }
 
 
-def sample_catalog(name, *, params=None, sample=None, seed=0, offset=None):
-    """Run a named example, overriding its constructor and draw separately."""
+def from_recipe(recipe):
+    """Restore a generator from its resolved recipe, without applying a preset."""
+    from . import Generator, generators
+
+    name = recipe.get("generator") if isinstance(recipe, dict) else None
+    if not isinstance(name, str):
+        raise ValueError("Expected a recipe with a generator name")
+    cls = Generator if name in generators else _process_types().get(name)
+    if cls is None:
+        raise ValueError("Unknown recipe generator")
+    return cls.from_recipe(recipe)
+
+
+def create(name, **overrides):
+    """Create a reusable generator. For randomized processes seed fixes its parameters."""
+    from . import Generator
+
+    entry = _entry(name)
+    kind = entry["generator"]
+    if "seed" in overrides and not entry.get("processSeed"):
+        raise ValueError(f"{name} has no process seed")
+    if kind == "contaminate":
+        raise ValueError("Use sample with a matrix for contamination")
+    if kind == "dense":
+        return Generator(name, **overrides)
+    types = _process_types()
+    if kind in ("series", "table"):
+        return types[kind].preset(name, **overrides)
+    if kind == "uplift":
+        constructor = types["table"].uplift
+    elif kind == "bayesError":
+        constructor = types["clusters"].from_bayes_error
+    else:
+        constructor = types[kind]
+    return constructor(**(_keywords(entry["params"]) | overrides))
+
+
+def sample(name, n=None, *, seed=0, process_seed=None, offset=None, **options):
+    """Draw once. seed selects observations and process_seed fixes parameters.
+
+    Pass a row or pair count, group sizes, or a matrix for contamination.
+    Series use history and horizon keywords. Omitted sizes use catalog defaults.
+    """
     from . import contaminate
-    from ._runtime import _known
 
     entry = _entry(name)
     unit, defaults = entry["unit"], entry["sample"]
-    params = {} if params is None else params
-    if not isinstance(params, dict):
-        raise ValueError("Expected parameters")
     if unit == "matrix":
-        if sample is None or offset is not None or "seed" in params:
+        if n is None or offset is not None or process_seed is not None:
             raise ValueError(
-                "Contamination requires a matrix, with seed provided separately"
+                "Contamination requires a matrix without offset or process_seed"
             )
-        return contaminate(sample, seed=seed, **(entry["params"] | params))
+        return contaminate(n, seed=seed, **(entry["params"] | options))
+    if process_seed is not None:
+        options["seed"] = process_seed
     draw = dict(seed=seed)
     if offset is not None:
         draw["offset"] = offset
-    with from_catalog(name, **params) as process:
+    if unit == "ticks" and n is not None:
+        raise ValueError("Use history and horizon for a series")
+    for key in ("history", "horizon", "levels", "interventions"):
+        if key not in options:
+            continue
+        if key == "interventions":
+            if entry["generator"] not in ("table", "uplift"):
+                raise ValueError("Interventions require a table")
+        elif unit != "ticks":
+            raise ValueError(f"{key} requires a series")
+        draw[key] = options.pop(key)
+    if "domain" in options and entry["generator"] != "shift":
+        raise ValueError("domain requires a shift generator")
+    with create(name, **options) as process:
         if unit == "ticks":
-            settings = {} if sample is None else sample
-            _known(settings, ("history", "horizon", "levels"), "series sample")
-            return process.sample(**(defaults | settings), **draw)
-        if sample is None:
-            sample = defaults.get(
+            return process.sample(**(defaults | draw))
+        if n is None:
+            n = defaults.get(
                 "nSamples", defaults.get("groupSizes", defaults.get("pairs"))
             )
-        return process.sample(sample, **draw)
+        return process.sample(n, **draw)
