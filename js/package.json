@@ -29,7 +29,7 @@
   "scripts": {
     "build": "bash scripts/build-wasm.sh",
     "build:browser": "node scripts/build-browser.js",
-    "test": "node --test ../test/test.js ../test/test-table.js ../test/test-lifecycle.js",
+    "test": "node --test ../test/test.js ../test/test-table.js ../test/test-lifecycle.js ../test/test-tasks.js ../test/test-series.js ../test/test-controls.js ../test/test-evaluation.js",
     "test:browser": "node ../test/test-browser.js",
     "prepack": "npm run build && npm run build:browser"
   },

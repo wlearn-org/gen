@@ -51,6 +51,17 @@ static inline rng row_rng(uint32_t seed, uint32_t row, uint64_t domain) {
     return r;
 }
 
+/* IDs select an independent stream per field or series, separate from row
+   identity. Mix before adding to the domain so adjacent IDs do not shift time. */
+static inline rng stream_rng(uint32_t seed, uint32_t row, uint64_t domain, uint32_t id) {
+    return row_rng(seed, row, domain ^ (UINT64_C(0x9e3779b97f4a7c15) * id));
+}
+
+static inline double wg_sigmoid(double x) {
+    return x >= 0 ? 1 / (1 + exp(-x)) : exp(x) / (1 + exp(x));
+}
+int wg_check_sizes(const double *sizes, int groups, int n);
+double wg_normal_quantile(double u);
 /* Validates symmetric positive-semidefinite covariance, including zero pivots. */
 double wg_gamma_shape(rng *r, double shape);
 double wg_poisson_quantile(double u, double rate);

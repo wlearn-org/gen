@@ -2,9 +2,8 @@
 
 import ctypes as ct
 from copy import deepcopy
-import numbers
 import numpy as np
-from ._runtime import _lib, _ptr, _double_ptr
+from ._runtime import _lib, _ptr, _double_ptr, _known, _integer, _number, _error
 
 _DISTRIBUTIONS = (
     "normal",
@@ -40,6 +39,8 @@ _lib.wg_table_new.argtypes = [
     ct.c_int32,
 ]
 _lib.wg_table_new.restype = _ptr
+_lib.wg_table_new_streams.argtypes = [*_lib.wg_table_new.argtypes, ct.POINTER(ct.c_uint32)]
+_lib.wg_table_new_streams.restype = _ptr
 _lib.wg_table_free.argtypes = [_ptr]
 _lib.wg_table_free.restype = None
 _lib.wg_table_sample.argtypes = [
@@ -58,39 +59,12 @@ _lib.wg_table_batch_free.argtypes = [_ptr]
 _lib.wg_table_batch_free.restype = None
 
 
-def _known(value, keys, name):
-    if not isinstance(value, dict) or any(k not in keys for k in value):
-        raise ValueError("Invalid " + name + " fields")
-
-
-def _number(value, name):
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, numbers.Real)
-        or not np.isfinite(value)
-    ):
-        raise ValueError(name + " must be finite")
-    return float(value)
-
-
-def _integer(value, low, high, name):
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, numbers.Integral)
-        or not low <= value <= high
-    ):
-        raise ValueError("Invalid " + name)
-    return int(value)
-
-
-def _error():
-    return ValueError(_lib.wg_error().decode())
-
-
 class TableGenerator:
     """Fixed mixed-column process with row-addressed sampling and explicit truth."""
 
-    def __init__(self, columns, *, correlation=None, targets=None):
+    def __init__(
+        self, columns, *, correlation=None, targets=None, features=None, treatment=None
+    ):
         self._handle = None
         if not isinstance(columns, list) or not 1 <= len(columns) <= 128:
             raise ValueError("Expected 1..128 columns")
@@ -117,6 +91,11 @@ class TableGenerator:
         if correlation.shape != (p, p) or not np.isfinite(correlation).all():
             raise ValueError("Expected a finite square correlation matrix")
         correlation = np.ascontiguousarray(correlation)
+        streams = None
+        if any("stream" in c for c in columns):
+            streams = (ct.c_uint32 * p)(
+                *(_integer(c.get("stream"), 0, 0xFFFFFFFF, "stream") for c in columns)
+            )
         config = (_Column * p)()
         effects = np.zeros((p, p))
         weights = []
@@ -126,6 +105,7 @@ class TableGenerator:
                 c,
                 (
                     "name",
+                    "stream",
                     "distribution",
                     "location",
                     "scale",
@@ -219,6 +199,7 @@ class TableGenerator:
                     name=c["name"],
                     distribution=_DISTRIBUTIONS[d],
                     function=_FUNCTIONS[f],
+                    **({"stream": streams[j]} if streams is not None else {}),
                     location=location,
                     scale=scale,
                     rate=rate,
@@ -228,23 +209,61 @@ class TableGenerator:
                     **({"categories": categories} if d == 7 else {}),
                 )
             )
+        roles = {}
+        if features is not None:
+            if (
+                not isinstance(features, list)
+                or not features
+                or any(
+                    not isinstance(n, str) or n not in names or n in targets
+                    for n in features
+                )
+                or len(set(features)) != len(features)
+            ):
+                raise ValueError("Expected distinct non-target features")
+            roles["features"] = features.copy()
+        if treatment is not None:
+            if not isinstance(treatment, str) or treatment not in names:
+                raise ValueError("Unknown treatment")
+            t = names.index(treatment)
+            # Guard against post-treatment leakage through MAR masks as well.
+            if (
+                not features
+                or len(targets) != 1
+                or names.index(targets[0]) <= t
+                or resolved[t]["distribution"] != "binary"
+                or resolved[t]["missing"]["rate"] != 0
+                or any(
+                    names.index(n) >= t
+                    or resolved[names.index(n)]["missing"].get("driver") in names[t:]
+                    for n in features
+                )
+            ):
+                raise ValueError(
+                    "Expected explicit pretreatment features, a fully observed binary treatment and one later outcome"
+                )
+            roles["treatment"] = treatment
         w = np.asarray(weights, dtype=np.float64)
-        handle = _lib.wg_table_new(
+        handle = _lib.wg_table_new_streams(
             config,
             p,
             effects.ctypes.data_as(_double_ptr),
             correlation.ctypes.data_as(_double_ptr),
             w.ctypes.data_as(_double_ptr),
             len(w),
+            streams,
         )
         if not handle:
             raise _error()
         self._handle = handle
         self._recipe = dict(
-            version=3,
+            version=5 if streams is not None else 4 if roles else 3,
             generator="table",
             params=dict(
-                columns=resolved, correlation=correlation.tolist(), targets=targets
+                columns=resolved,
+                correlation=correlation.tolist(),
+                targets=targets,
+                **roles,
             ),
         )
 
@@ -253,14 +272,53 @@ class TableGenerator:
         return deepcopy(self._recipe)
 
     @classmethod
+    def preset(cls, name, **overrides):
+        from ._catalog import _preset
+        return cls(**_preset(name, "table", overrides))
+
+    @classmethod
+    def uplift(cls, *, selection=1.2, effect=1, heterogeneity=0.75, noise=1):
+        """Binary selection with an additive heterogeneous treatment effect."""
+        return cls(
+            [
+                dict(name="x"),
+                dict(name="treatment", distribution="binary", parents={"x": selection}),
+                dict(
+                    name="tau", location=effect, scale=0, parents={"x": heterogeneity}
+                ),
+                dict(
+                    name="gain",
+                    function="product",
+                    scale=0,
+                    parents={"treatment": 1, "tau": 1},
+                ),
+                dict(name="y", parents={"x": 0.5, "gain": 1}, scale=noise),
+            ],
+            features=["x"],
+            treatment="treatment",
+            targets=["y"],
+        )
+
+    @classmethod
     def from_recipe(cls, recipe):
         _known(recipe, ("version", "generator", "params"), "recipe")
-        if recipe.get("version") != 3 or recipe.get("generator") != "table":
-            raise ValueError("Expected a table recipe version 3")
+        if recipe.get("version") not in (3, 4, 5) or recipe.get("generator") != "table":
+            raise ValueError("Expected a table recipe version 3, 4 or 5")
         params = recipe.get("params")
-        _known(params, ("columns", "correlation", "targets"), "recipe parameters")
+        keys = ["columns", "correlation", "targets"]
+        if recipe["version"] >= 4:
+            keys.extend(["features", "treatment"])
+        if recipe["version"] == 4:
+            if not isinstance(params, dict) or params.get("features") is None:
+                raise ValueError("Missing features")
+        _known(params, keys, "recipe parameters")
         if "columns" not in params:
             raise ValueError("Missing columns")
+        if not isinstance(params["columns"], list) or any(
+            not isinstance(c, dict) or ("stream" in c) != (recipe["version"] == 5)
+            for c in params["columns"]
+        ):
+            raise ValueError("Explicit stream IDs require table recipe version 5")
         return cls(**params)
 
     def sample(self, n_samples, *, seed=0, offset=0, interventions=None):
@@ -300,9 +358,10 @@ class TableGenerator:
             _lib.wg_table_batch_free(batch)
         complete, means, probabilities = arrays
         X = dict(rows=n, schema=[], columns=[])
-        for j, c in enumerate(columns):
-            if c["name"] in targets:
-                continue
+        params = self._recipe["params"]
+        for name in params.get("features", [n for n in names if n not in targets]):
+            j = names.index(name)
+            c = columns[j]
             strings = c["distribution"] == "categorical"
             if strings:
                 data = [
@@ -323,8 +382,14 @@ class TableGenerator:
         y = complete[:, [names.index(t) for t in targets]].copy() if targets else None
         if len(targets) == 1:
             y = y[:, 0].copy()
+        roles = {}
+        if "treatment" in params:
+            roles["treatment"] = complete[:, names.index(params["treatment"])].astype(
+                np.int32
+            )
         return dict(
             X=X,
+            **roles,
             y=y,
             truth=dict(
                 values=complete,
@@ -343,7 +408,7 @@ class TableGenerator:
         )
 
     def dispose(self):
-        if self._handle:
+        if getattr(self, "_handle", None):
             _lib.wg_table_free(self._handle)
             self._handle = None
 

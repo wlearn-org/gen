@@ -16,6 +16,10 @@ typedef struct wg_table_batch wg_table_batch;
    Correlation describes Gaussian innovations, not transformed observations. */
 WG_API wg_table *wg_table_new(const wg_column_config *, int32_t, const double *effects,
                       const double *correlation, const double *weights, int32_t);
+/* Optional p distinct stream IDs fix independent innovations and masks across
+   schema edits. Correlated innovations still depend on the Cholesky ordering. */
+WG_API wg_table *wg_table_new_streams(const wg_column_config *, int32_t,
+    const double *, const double *, const double *, int32_t, const uint32_t *streams);
 WG_API void wg_table_free(wg_table *);
 /* NaN intervention entries mean no intervention. Row streams depend only on
    (seed, offset + row), so partitioning a draw does not change its values. */

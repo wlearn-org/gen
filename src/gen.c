@@ -1,24 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include "gen_internal.h"
+#include "gen_process.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
-#define CONFIG_SIZE 10
-struct wg_process {
-    double config[CONFIG_SIZE];
-    int kind, p, informative, classes, count;
-    double *parameters;
-    int sampling, noise_distribution;
-    double noise_slope, intercept, interaction, noise_df;
-    double *class_weights;
-};
-struct wg_dataset {
-    double *values;
-    int rows, cols, classes;
-};
 static _Thread_local char error_message[192];
 const char *wg_error(void) { return error_message; }
 int wg_fail(const char *message) {
@@ -54,8 +41,8 @@ wg_process *wg_new(const double *c) {
     for (int j = 0; j < CONFIG_SIZE; ++j) {
         if (!isfinite(c[j])) { wg_fail("Parameters must be finite"); return NULL; }
     }
-    if (!integer(c[0], WG_FRIEDMAN1, WG_WAVEFORM) || !integer(c[1], 1, 4096) ||
-        !integer(c[2], 1, 4096) || !integer(c[3], 2, 128) ||
+    if (!integer(c[0], WG_FRIEDMAN1, WG_WAVEFORM) || !integer(c[1], 1, MAX_FEATURES) ||
+        !integer(c[2], 1, MAX_FEATURES) || !integer(c[3], 2, MAX_CLASSES) ||
         !integer(c[9], 0, 4294967295.0)) {
         wg_fail("Invalid generator, dimension, class count or uint32 seed"); return NULL;
     }
@@ -156,11 +143,18 @@ invalid:
     return NULL;
 }
 void wg_free(wg_process *g) {
-    if (g) { free(g->parameters); free(g->class_weights); free(g); }
+    if (!g) return;
+    free(g->parameters);
+    free(g->class_weights);
+    free(g->multi);
+    free(g->order);
+    free(g->display_parameters);
+    free(g->transition);
+    free(g);
 }
 int32_t wg_cols(const wg_process *g) { return g ? g->p : 0; }
 int32_t wg_classes(const wg_process *g) { return g ? g->classes : 0; }
-const double *wg_parameters(const wg_process *g) { return g ? g->parameters : NULL; }
+const double *wg_parameters(const wg_process *g) { return g ? (g->order ? g->display_parameters : g->parameters) : NULL; }
 int32_t wg_parameter_count(const wg_process *g) { return g ? g->count : 0; }
 double wg_friedman(int k, const double *x) {
     if (!x) return NAN;
@@ -207,6 +201,9 @@ static double noise_quantile(int distribution, double u, double df) {
         return (u < .5 ? log(2*u) : -log(2*(1-u)))/sqrt(2.0);
     if (distribution == 2) return (log(u)-log1p(-u))*sqrt(3.0)/PI;
     if (distribution == 3) return -log1p(-u)-1;
+    return wg_normal_quantile(u);
+}
+double wg_normal_quantile(double u) {
     if (u == .5) return 0;
     /* Invert the smaller normal tail in log space, avoiding 1-CDF cancellation.
        40 SD covers every positive representable double probability. */
@@ -217,6 +214,14 @@ static double noise_quantile(int distribution, double u, double df) {
         else hi = mid;
     }
     return (u < .5 ? -1 : 1)*(lo+hi)/2;
+}
+double wg_bayes_center(double error, int32_t p) {
+    if (!(error > 0 && error <= .5) || p < 1 || p > 128) {
+        wg_fail("Expected Bayes error in (0, 0.5] and 1..128 features");
+        return NAN;
+    }
+    /* Projecting onto the unit diagonal gives means +/-sqrt(p)*m and SD 1. */
+    return -noise_quantile(0, error, 0) / sqrt((double)p);
 }
 static double normal_log_density(const wg_process *g, const double *x, int label, int sign) {
     double intrinsic_sd = g->kind == WG_BLOBS ? g->config[6] : (g->kind == WG_RINGNORM && label ? 2 : 1);
@@ -238,6 +243,8 @@ static int response_probabilities(const wg_process *g, const double *x, double *
         if (g->kind == WG_CLASSIFICATION) {
             result[c] = 0;
             for (int j = 0; j < g->p; ++j) result[c] += x[j]*g->parameters[c*g->p+j];
+            if (g->multi) result[c] += g->multi[c];
+            else if (c == 1 && g->balance[2]) result[c] += g->balance[0];
             if (!isfinite(result[c])) return wg_fail("Truth calculation overflow");
         } else {
             double prior = g->class_weights ? g->class_weights[c] : 1.0/g->classes;
@@ -258,19 +265,20 @@ static int response_probabilities(const wg_process *g, const double *x, double *
 int wg_evaluate(const wg_process *g, const double *x, int32_t rows, int32_t cols,
     int32_t operation, const double *levels, int32_t level_count, double *out) {
     error_message[0] = 0;
-    if (!g || !x || !out || rows < 1 || cols != g->p || operation < 0 || operation > 3)
+    if (!g || !x || !out || rows < 1 || cols != g->p || operation < 0 || operation > 4)
         return wg_fail("Invalid truth query shape or operation");
-    if ((operation == 1 && !has_probabilities(g)) || (operation != 1 && !has_mean(g->kind)))
+    int probability = operation == 1 || operation == 4;
+    if (probability ? !has_probabilities(g) : !has_mean(g->kind))
         return wg_fail("Truth query is not supported by this generator");
     if ((operation == 2 && (!levels || level_count < 1 || level_count > 1024)) ||
         (operation != 2 && level_count != 0)) return wg_fail("Invalid quantile levels");
-    int width = operation == 1 ? g->classes : (operation == 2 ? level_count : 1);
+    int width = probability ? g->classes : (operation == 2 ? level_count : 1);
     if ((size_t)rows > MAX_BYTES/sizeof(double)/(size_t)cols ||
         (size_t)rows > MAX_BYTES/sizeof(double)/(size_t)width)
         return wg_fail("Truth query exceeds 256 MiB allocation limit");
     for (size_t i = 0; i < (size_t)rows*cols; ++i)
         if (!isfinite(x[i])) return wg_fail("Truth inputs must be finite");
-    double quantiles[1024];
+    double quantiles[1024], original[MAX_FEATURES];
     for (int l = 0; l < level_count; ++l) {
         if (!isfinite(levels[l]) || levels[l] <= 0 || levels[l] >= 1)
             return wg_fail("Quantile levels must be strictly between 0 and 1");
@@ -279,8 +287,15 @@ int wg_evaluate(const wg_process *g, const double *x, int32_t rows, int32_t cols
     for (int i = 0; i < rows; ++i) {
         const double *row = x + (size_t)i*cols;
         double *result = out + (size_t)i*width;
-        if (operation == 1) {
-            if (!response_probabilities(g, row, result)) return 0;
+        if (g->order) {
+            for (int j = 0; j < cols; ++j) original[(int)g->order[j]] = row[j];
+            row = original;
+        }
+        if (probability) {
+            double scratch[MAX_CLASSES];
+            double *raw = operation == 1 && g->transition ? scratch : result;
+            if (!response_probabilities(g, row, raw)) return 0;
+            if (raw != result) wg_observed_probabilities(g, raw, result);
         } else {
             double mean = operation == 3 ? 0 : response_mean(g, row);
             double scale = operation == 0 ? 0 : response_scale(g, row);
@@ -293,11 +308,16 @@ int wg_evaluate(const wg_process *g, const double *x, int32_t rows, int32_t cols
     }
     return 1;
 }
-wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
+static wg_dataset *sample_rows(const wg_process *g, int32_t n, uint32_t seed,
+                               int keyed, uint32_t offset) {
     error_message[0] = 0;
     if (!g || n < 1) { wg_fail("Rows must be positive"); return NULL; }
+    if ((uint64_t)offset+(uint32_t)n > UINT64_C(4294967296)) {
+        wg_fail("Row range exceeds uint32"); return NULL;
+    }
     int p = g->p, k = g->kind, prob_cols = has_probabilities(g) ? g->classes : 0;
     size_t width = (size_t)p + 2 + (size_t)prob_cols;
+    if (g->transition) width += 1 + (size_t)prob_cols;
     if ((size_t)n > MAX_BYTES / sizeof(double) / width) {
         wg_fail("Dataset exceeds 256 MiB allocation limit"); return NULL;
     }
@@ -305,19 +325,39 @@ wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
     if (!d) { wg_fail("Allocation failed"); return NULL; }
     d->values = calloc((size_t)n * width, sizeof(double));
     if (!d->values) { free(d); wg_fail("Allocation failed"); return NULL; }
-    d->rows = n; d->cols = p; d->classes = prob_cols;
+    d->rows = n; d->cols = p; d->classes = prob_cols; d->transition = g->transition != NULL;
     double *y = d->values + (size_t)n*p, *clean = y + n, *probs = clean + n;
-    /* Separate streams prevent response noise/shuffling from changing features.
-       Global permutation and fixed class quotas make sample(n) a finite draw,
-       not a chunkable stream. No chunk-equivalence promise. */
+    /* Preserve legacy finite draws. Keyed draws restart each row, so appended
+       nuisance columns cannot advance the next row or its label stream. */
     rng rx = seeded(seed), re = seeded(seed ^ UINT32_C(0xa511e9b3));
     rng rs = seeded(seed ^ UINT32_C(0x63d83595));
     rng labels = seeded(seed ^ UINT32_C(0x9e3779b9));
+    int permutation[MAX_CLASSES], blocks = keyed && is_mixture(k) && !g->sampling;
     double noise = g->config[4];
     for (int i = 0; i < n; ++i) {
+        if (keyed) {
+            uint32_t row = offset+(uint32_t)i;
+            rx = row_rng(seed, row, UINT64_C(0xbed0c11af8473b23));
+            re = row_rng(seed, row, UINT64_C(0x740bd09ca55309ac));
+            labels = row_rng(seed, row, UINT64_C(0x4c049ed5482c7d67));
+        }
         double *x = d->values + (size_t)i*p;
         int label = g->classes ? (int)((int64_t)i * g->classes / n) : 0;
-        if (g->sampling) {
+        if (blocks) {
+            /* A permutation per complete block balances every prefix. Recreate
+               the first block even when a chunk starts in its interior. */
+            uint32_t row = offset+(uint32_t)i;
+            int pos = (int)(row%(uint32_t)g->classes);
+            if (!i || !pos) {
+                rng order = row_rng(seed, row/(uint32_t)g->classes, UINT64_C(0xca842bf9065de031));
+                for (int c = 0; c < g->classes; ++c) {
+                    int j = (int)bounded(&order, (uint32_t)c+1);
+                    if (c != j) permutation[c] = permutation[j];
+                    permutation[j] = c;
+                }
+            }
+            label = permutation[pos];
+        } else if (g->sampling) {
             double u = uniform(&labels), cumulative = 0;
             label = g->classes-1;
             for (int c = 0; c < g->classes; ++c) {
@@ -384,16 +424,10 @@ wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
                 clean[i] = response_mean(g, x);
             } else if (k == WG_CLASSIFICATION) {
                 double *pr = probs + (size_t)i*g->classes;
-                double maximum = -INFINITY, sum = 0;
-                for (int c = 0; c < g->classes; ++c) {
-                    for (int j = 0; j < p; ++j) pr[c] += x[j]*g->parameters[c*p+j];
-                    maximum = fmax(maximum, pr[c]);
-                }
-                for (int c = 0; c < g->classes; ++c) { pr[c] = exp(pr[c]-maximum); sum += pr[c]; }
+                if (!response_probabilities(g, x, pr)) { wg_data_free(d); return NULL; }
                 double u = uniform(&re), cumulative = 0;
                 label = g->classes-1;
                 for (int c = 0; c < g->classes; ++c) {
-                    pr[c] /= sum;
                     if (u >= cumulative && u < cumulative+pr[c]) label = c;
                     cumulative += pr[c];
                 }
@@ -420,7 +454,7 @@ wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
             wg_data_free(d); return NULL;
         }
     }
-    for (int i = n-1; i > 0; --i) {
+    for (int i = keyed ? 0 : n-1; i > 0; --i) {
         int j = (int)bounded(&rs, (uint32_t)i+1);
         for (int c = 0; c < p; ++c) {
             double t = d->values[(size_t)i*p+c];
@@ -435,10 +469,20 @@ wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
             probs[(size_t)j*prob_cols+c] = t;
         }
     }
+    if (g->order || g->transition) wg_apply_controls(g, d, seed, keyed, offset);
     return d;
 }
+wg_dataset *wg_sample(const wg_process *g, int32_t n, uint32_t seed) {
+    return sample_rows(g, n, seed, 0, 0);
+}
+wg_dataset *wg_sample_rows(const wg_process *g, int32_t n, uint32_t seed, uint32_t offset) {
+    return sample_rows(g, n, seed, 1, offset);
+}
 const double *wg_data(const wg_dataset *d, int field) {
-    if (!d || field < 0 || field > 3 || (field == 3 && !d->classes)) return NULL;
-    return d->values + (field == 0 ? 0 : (size_t)d->rows*(d->cols+field-1));
+    if (!d || field < 0 || field > 5 || (field >= 4 && !d->transition) ||
+        ((field == 3 || field == 5) && !d->classes)) return NULL;
+    if (!field) return d->values;
+    int offset = field <= 3 ? field-1 : 2+d->classes+field-4;
+    return d->values + (size_t)d->rows*(d->cols+offset);
 }
 void wg_data_free(wg_dataset *d) { if (d) { free(d->values); free(d); } }

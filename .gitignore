@@ -2,6 +2,7 @@
 /temp/
 /js/csrc/
 /py/csrc/
+/py/wlearn_gen/catalog.json
 /js/wasm/
 /js/dist/
 /py/build/

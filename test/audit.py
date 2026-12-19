@@ -9,7 +9,8 @@ import zipfile
 
 root = Path(__file__).resolve().parents[1]
 artifacts = Path(os.environ.get("WLEARN_GEN_ARTIFACTS", root / "temp/artifacts"))
-with tarfile.open(artifacts / "wlearn-gen-0.1.0.tgz") as tf:
+version = json.loads((root / "js/package.json").read_text())["version"]
+with tarfile.open(artifacts / f"wlearn-gen-{version}.tgz") as tf:
     names = tf.getnames()
     assert not any(
         "/temp/" in n
@@ -31,23 +32,25 @@ with tarfile.open(artifacts / "wlearn-gen-0.1.0.tgz") as tf:
             tf.extractfile("package/" + name).read()
             == (root / "js" / name).read_bytes()
         ), name
-with tarfile.open(artifacts / "wlearn_gen-0.1.0.tar.gz") as tf:
+with tarfile.open(artifacts / f"wlearn_gen-{version}.tar.gz") as tf:
     for name, path in [
         *[("csrc/" + p.name, "src/" + p.name) for p in (root / "src").iterdir()],
         *[
             ("wlearn_gen/" + p.name, "py/wlearn_gen/" + p.name)
             for p in (root / "py/wlearn_gen").glob("*.py")
         ],
+        ("wlearn_gen/catalog.json", "src/catalog.json"),
         ("README.md", "py/README.md"),
     ]:
         assert (
-            tf.extractfile("wlearn_gen-0.1.0/" + name).read()
+            tf.extractfile(f"wlearn_gen-{version}/" + name).read()
             == (root / path).read_bytes()
         ), name
     assert not any("/tests/" in n or "/temp/" in n for n in tf.getnames())
 for path in artifacts.glob("*.whl"):
     with zipfile.ZipFile(path) as z:
         assert not any("/tests/" in n or n.endswith(".pyc") for n in z.namelist())
+        assert z.read("wlearn_gen/catalog.json") == (root / "src/catalog.json").read_bytes()
         for source in (root / "py/wlearn_gen").glob("*.py"):
             assert z.read("wlearn_gen/" + source.name) == source.read_bytes()
 for path in (root / "src").iterdir():

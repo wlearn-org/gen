@@ -11,7 +11,9 @@ const options = {
   banner: { js: '/*! ' + notices.replace(/\*\//g, '* /') + ' */' }
 }
 async function main() {
+  // The ecosystem builder can refresh browser bundles independently of WASM.
+  fs.copyFileSync(path.join(root, '../src/catalog.json'), path.join(root, 'csrc/catalog.json'))
   await esbuild.build({ ...options, entryPoints: ['src/index.js'], format: 'iife', globalName: 'gen', outfile: 'dist/gen.js' })
-  await esbuild.build({ ...options, stdin: { contents: "export { Generator, generators, TableGenerator, ClusterGenerator, contaminate } from './src/index.js'", resolveDir: root }, format: 'esm', outfile: 'dist/gen.mjs' })
+  await esbuild.build({ ...options, stdin: { contents: "export { Generator, generators, FunctionGenerator, SparseGenerator, ShiftGenerator, TableGenerator, ClusterGenerator, SurvivalGenerator, RankingGenerator, SeriesGenerator, DriftGenerator, SequenceGenerator, GroupedGenerator, LongitudinalGenerator, catalog, fromCatalog, sampleCatalog, capabilities, sweep, sweepGrid, contaminate } from './src/index.js'", resolveDir: root }, format: 'esm', outfile: 'dist/gen.mjs' })
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

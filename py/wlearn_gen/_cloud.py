@@ -3,9 +3,11 @@
 import ctypes as ct
 from copy import deepcopy
 import numpy as np
-from ._runtime import _lib, _ptr, _double_ptr
-from ._table import _integer, _number, _error, _known
+from ._runtime import _lib, _ptr, _double_ptr, _pointer
+from ._runtime import _integer, _number, _error, _known
 
+_lib.wg_bayes_center.argtypes = [ct.c_double, ct.c_int32]
+_lib.wg_bayes_center.restype = ct.c_double
 _lib.wg_cluster_new.argtypes = [
     ct.c_int32,
     ct.c_int32,
@@ -42,12 +44,17 @@ _lib.wg_contaminate.argtypes = [
 _lib.wg_contaminate.restype = ct.c_int
 
 
-def _pointer(array):
-    return array.ctypes.data_as(_double_ptr)
-
-
 class ClusterGenerator:
     """IID Gaussian/Student-t mixtures, optionally distributed along line segments."""
+
+    @classmethod
+    def from_bayes_error(cls, error, *, n_features=2):
+        """Two equal, spherical Gaussian classes with a target population error."""
+        p = _integer(n_features, 1, 128, "n_features")
+        center = _lib.wg_bayes_center(_number(error, "error"), p)
+        if not np.isfinite(center):
+            raise _error()
+        return cls([[-center] * p, [center] * p])
 
     def __init__(self, centers, *, covariances=None, weights=None, lines=None, df=0):
         self._handle = None
@@ -151,7 +158,7 @@ class ClusterGenerator:
         )
 
     def dispose(self):
-        if self._handle:
+        if getattr(self, "_handle", None):
             _lib.wg_cluster_free(self._handle)
             self._handle = None
 

@@ -3,6 +3,90 @@ const path = require('node:path')
 const http = require('node:http')
 const assert = require('node:assert/strict')
 const { chromium } = require(process.env.WLEARN_PLAYWRIGHT || '../../wlearn/node_modules/playwright')
+async function checkTasks(api = globalThis.gen) {
+  const multi = await api.sampleCatalog('classification', { params: { prevalence: [.7, .2, .1] }, sample: 8 })
+  const balanced = await api.sampleCatalog('blobs', { offset: 3, sample: 3 })
+  if (new Set(balanced.y).size !== 3 || Math.abs(multi.truth.classBalance.prevalence[2] - .1) > 1e-8) {
+    throw Error('Multiclass or balanced blocks')
+  }
+  const random = await api.fromCatalog('randomFunction')
+  try {
+    let count = 0
+    for await (const { data } of api.sweepGrid(random, { targetR2: [.5, 1], nonlinearity: [0, 1] }, { sample: 8 })) {
+      if (random.contributions(data.X).rows !== 8 || data.truth.terms.cols !== 12) throw Error('Random function')
+      count++
+    }
+    if (count !== 4 || !api.capabilities(random).queries.includes('mean')) throw Error('Grid')
+  } finally { random.dispose() }
+  const sparse = await api.sampleCatalog('sparseClassification', { sample: 12, offset: 1 })
+  const missing = await api.sampleCatalog('missingnessShift', { params: { target: 1, domain: 'target' } })
+  const rare = await api.sampleCatalog('classification', { params: { prevalence: .001 }, offset: 0 })
+  if (sparse.X.indptr[12] !== 120 || !Number.isNaN(missing.X.data[1]) ||
+      Math.abs(rare.truth.classBalance.prevalence - .001) > 1e-12) throw Error('CSR, shifts or calibration')
+  const controlled = await api.Generator.create('regression', { shuffleSeed: 1, targetR2: .5 })
+  const classes = await api.Generator.create('classification', { labelTransition: [[0, 1], [1, 0]] })
+  const delayed = await api.SequenceGenerator.create({ channels: 2, delay: 5, distractors: 2 })
+  try {
+    let count = 0
+    for await (const { data } of api.sweep(controlled, 'targetR2', [.5, 1], { sample: 40, seeds: [0, 1] })) {
+      if (!data.truth.featureOrder || !data.truth.calibration || !controlled.mean(data.X).every(Number.isFinite)) throw Error('Calibration')
+      count++
+    }
+    const c = classes.sample(128)
+    if (count !== 4 || !c.y.every((v, i) => v !== c.truth.originalLabels[i])) throw Error('Sweeps or labels')
+    if (delayed.sample(4).truth.responseChannel !== 1) throw Error('Sequence delay')
+    for (const name of ['arma', 'growth', 'volatility', 'coupled', 'renewal', 'localTrend']) {
+      const process = await api.SeriesGenerator.preset(name)
+      try {
+        const { truth } = process.sample({ history: 80, horizon: 12 })
+        if (name === 'localTrend' && (truth.conditioning !== 'latent' ||
+            truth.trendSlope.length !== 92 || truth.trendLevel.length !== 92)) throw Error(name)
+        if (!truth.quantiles.data.every(Number.isFinite) || (name === 'coupled' && truth.residualCovariance.length !== 48) ||
+            (name === 'renewal' && truth.arrivalProbability.length !== 12)) throw Error(name)
+      } finally { process.dispose() }
+    }
+  } finally { controlled.dispose(); classes.dispose(); delayed.dispose() }
+  const panel = await api.SeriesGenerator.preset('panel', { series: ['a', '東京'],
+    faults: [{ kind: 'bias', seriesId: '東京', at: 15, duration: 10, effect: 3 }] })
+  const drift = await api.DriftGenerator.create({ position: 2, width: 0 })
+  const regression = await api.DriftGenerator.create({ kind: 'regression', position: 2, width: 0, noise: 0 })
+  const study = await api.LongitudinalGenerator.create({ visits: 3, dropout: 1 })
+  const pairs = await api.SequenceGenerator.create()
+  const grouped = await api.GroupedGenerator.create()
+  const proxies = await api.TableGenerator.preset('proxies')
+  try {
+    const d = panel.sample({ history: 16, horizon: 5 })
+    if (d.truth.bias[15] || !d.truth.bias[36] || d.truth.conditioning !== 'latent' ||
+        d.truth.faultIntervals[0].end !== 21) throw Error('Targeted bias')
+    if (!api.catalog().electricity || d.inputs.history.series.length !== 2 ||
+        d.truth.aggregate.variance[0] !== 3.2 || d.truth.mean.length !== 10) throw Error('Panel truth')
+    if (drift.sample(4).truth.mix.join() !== '0,0,1,1') throw Error('Drift timing')
+    if (regression.sample(4).truth.slope.join() !== '1,1,-1,-1') throw Error('Regression drift')
+    const visits = study.sample([2, 3])
+    if (visits.X.rows !== 15 || visits.treatment[0] === visits.treatment[6] ||
+        !Number.isNaN(visits.y[1]) || visits.truth.dropped[3]) throw Error('Longitudinal panel')
+    if (pairs.sample(3).X.shape.join() !== '6,64,1') throw Error('Sequence shape')
+    if (grouped.sample([2, 1]).groups.join() !== '0,0,1') throw Error('Group membership')
+    if (proxies.sample(10).X.schema.length !== 5) throw Error('Feature selection')
+  } finally {
+    panel.dispose(); drift.dispose(); regression.dispose(); study.dispose()
+    pairs.dispose(); grouped.dispose(); proxies.dispose()
+  }
+  const sg = await api.SurvivalGenerator.create([.6], { scale: 4, shape: 1.4, censoring: [2, 8] })
+  const rg = await api.RankingGenerator.create()
+  const table = await api.TableGenerator.uplift()
+  const clusters = await api.ClusterGenerator.fromBayesError(.1)
+  try {
+    const d = sg.sample(500)
+    if (!d.y.event.some(Boolean) || !d.y.event.includes(0) ||
+        sg.survival(d.X, [1, 2]).data.length !== 1000) throw Error('Survival outputs')
+    const r = rg.sample([1, 6, 2], { offset: 101 })
+    if (r.groups[7] !== 103 || r.y.length !== 9) throw Error('Ranking groups')
+    const t = table.sample(10)
+    if (t.X.columns.length !== 1 || t.treatment.length !== 10) throw Error('Uplift roles')
+    if (clusters.sample(5).X.cols !== 2) throw Error('Controlled overlap')
+  } finally { sg.dispose(); rg.dispose(); table.dispose(); clusters.dispose() }
+}
 async function main() {
   const pkg = process.env.WLEARN_GEN_PACKAGE || path.resolve(__dirname, '../js')
   const files = { '/gen.js': path.join(pkg, 'dist/gen.js'), '/gen.mjs': path.join(pkg, 'dist/gen.mjs') }
@@ -67,10 +151,11 @@ async function main() {
         try { if (!heavy.quantiles(heavy.sample(5).X, [.1, .9]).data.every(Number.isFinite)) throw Error('Student-t') } finally { heavy.dispose() }
         return count
       })
+      await page.evaluate(checkTasks)
       assert.equal(count, 17)
       assert.deepEqual(errors, [])
-      console.log(`${format}: ${count} generators + v2 truth + v3 table/cloud/contamination passed`)
-      const workerCount = await page.evaluate(async (format) => {
+      console.log(`${format}: ${count} generators + v2 truth + v3 table/cloud/contamination + benchmark tasks + controls + designs passed`)
+      const workerCount = await page.evaluate(async ({ format, check }) => {
         const entry = location.origin + (format === 'iife' ? '/gen.js' : '/gen.mjs')
         const load = format === 'iife' ? 'importScripts(' + JSON.stringify(entry) + '); const api = gen;' : 'const api = await import(' + JSON.stringify(entry) + ');'
         const source = '(async () => { try { ' + load + `
@@ -96,6 +181,7 @@ async function main() {
           } finally { table.dispose() }
           const cloud = await api.ClusterGenerator.create([[0, 0]], { df: 3 })
           try { const d = await api.contaminate(cloud.sample(5).X, { rate: 1 }); if (!d.y.every(v => v === 1)) throw Error('Worker cloud') } finally { cloud.dispose() }
+          await (${check})(api)
           postMessage({ count })
         } catch (e) { postMessage({ error: e.message }) } })()`
         const url = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }))
@@ -107,9 +193,9 @@ async function main() {
             worker.onerror = e => { clearTimeout(timer); reject(Error(e.message)) }
           })
         } finally { worker.terminate(); URL.revokeObjectURL(url) }
-      }, format)
+      }, { format, check: checkTasks.toString() })
       assert.equal(workerCount, 17)
-      console.log(`${format} Worker: ${workerCount} generators + IID probabilities + v3 table/cloud passed`)
+      console.log(`${format} Worker: ${workerCount} generators + IID probabilities + v3 table/cloud + benchmark tasks + controls + designs passed`)
       await page.close()
     }
   } finally {

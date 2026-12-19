@@ -42,26 +42,51 @@ WG_API wg_process *wg_new(const double *config);
 WG_API wg_process *wg_new_extended(const double *config, int32_t sampling,
     int32_t noise_distribution, double noise_slope, double intercept,
     double interaction, const double *class_weights, int32_t class_weight_count, double noise_df);
+/* Optional controls: shuffle seed (-1 disables), calibration (0 none, 1
+   population R², 2 variance ratio, 3 binary classification), target (0 if
+   disabled, class-1 prevalence in mode 3). Mode 3 also takes a log-odds SD.
+   Mode 4 uses RMS pairwise log-odds SD followed by one probability per
+   class (3..128) in place of the scalar target.
+   Then optionally a square row-stochastic matrix from original to observed class. */
+WG_API wg_process *wg_new_controlled(const double *config, int32_t sampling,
+    int32_t noise_distribution, double noise_slope, double intercept,
+    double interaction, const double *class_weights, int32_t class_weight_count,
+    double noise_df, const double *controls, int32_t length);
+/* Process-owned, NULL when disabled. Order maps displayed to original columns.
+   Calibration holds signal variance, noise variance and baseline noise SD. */
+WG_API const double *wg_feature_order(const wg_process *);
+WG_API const double *wg_calibration(const wg_process *);
+/* Population summaries before label corruption. Process owned. Binary:
+   intercept, log-odds SD, prevalence, estimated Bayes error. Multiclass:
+   k intercepts, k integrated prevalences, strength, estimated Bayes error. */
+WG_API const double *wg_balance(const wg_process *);
 WG_API void wg_free(wg_process *process);
 WG_API wg_dataset *wg_sample(const wg_process *process, int32_t rows, uint32_t seed);
+/* Absolute rows. Balanced mixtures permute one copy of each class per block. */
+WG_API wg_dataset *wg_sample_rows(const wg_process *, int32_t rows, uint32_t seed, uint32_t offset);
 WG_API void wg_data_free(wg_dataset *dataset);
 /* Fields: 0 X, 1 y, 2 clean_target, 3 probabilities (softmax or IID Gaussian
-   mixtures). Unsupported probability fields return NULL. */
+   mixtures), 4 original labels and 5 original probabilities with a transition.
+   Unsupported probability fields return NULL. */
 WG_API const double *wg_data(const wg_dataset *dataset, int field);
 WG_API int32_t wg_cols(const wg_process *process);
 WG_API int32_t wg_classes(const wg_process *process);
-/* Fixed process parameters: coefficient matrix or blob centers, otherwise empty. */
+/* Fixed parameters in displayed order: coefficient matrix or blob centers, otherwise empty. */
 WG_API const double *wg_parameters(const wg_process *process);
 WG_API int32_t wg_parameter_count(const wg_process *process);
 WG_API const char *wg_error(void);
-/* Arbitrary-X truth. operation: 0 mean, 1 probability, 2 quantile, 3 noise SD.
+/* Arbitrary-X truth. operation: 0 mean, 1 probability, 2 quantile, 3 noise SD,
+   4 original probability.
    X is row-major rows*cols. Caller owns output: rows doubles for mean/SD,
-   rows*classes for probabilities, rows*level_count for quantiles. No aliasing.
+   rows*classes for both probabilities, rows*level_count for quantiles. No aliasing.
    Levels must be finite and strictly between 0 and 1; their order is preserved.
    Returns 0 on invalid/unsupported input; output is then unspecified. */
 WG_API int wg_evaluate(const wg_process *process, const double *x, int32_t rows,
     int32_t cols, int32_t operation, const double *levels, int32_t level_count,
     double *output);
+/* Positive center coordinate for equal-prior N(+/-m, I) with equal
+   coordinates. Target error in (0, 0.5]. Returns NaN on invalid input. */
+WG_API double wg_bayes_center(double error, int32_t p);
 /* Pure, noise-free reference response; Friedman1 requires >=5 values. */
 WG_API double wg_friedman(int kind, const double *x);
 #endif

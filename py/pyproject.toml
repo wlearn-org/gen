@@ -20,5 +20,8 @@ Repository = "https://github.com/wlearn-org/gen"
 [project.optional-dependencies]
 test = ["pytest>=7", "scipy>=1.9"]
 
+[tool.setuptools.package-data]
+wlearn_gen = ["catalog.json"]
+
 [tool.setuptools.packages.find]
 include = ["wlearn_gen*"]

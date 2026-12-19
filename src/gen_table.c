@@ -6,6 +6,7 @@ _Static_assert(sizeof(wg_column_config) == 64, "column ABI size");
 _Static_assert(offsetof(wg_column_config, location) == 16, "column ABI alignment");
 struct wg_table {
     int32_t p;
+    uint32_t *streams;
     wg_column_config *columns;
     double *effects, *lower, *weights;
 };
@@ -13,16 +14,19 @@ struct wg_table_batch {
     double *values, *means, *probabilities;
     uint8_t *mask;
 };
-static double sigmoid(double x) {
-    return x >= 0 ? 1 / (1 + exp(-x)) : exp(x) / (1 + exp(x));
-}
 void wg_table_free(wg_table *g) {
     if (!g) return;
+    free(g->streams);
     free(g->columns); free(g->effects); free(g->lower); free(g->weights); free(g);
 }
 wg_table *wg_table_new(const wg_column_config *columns, int32_t p,
                       const double *effects, const double *correlation,
                       const double *weights, int32_t count) {
+    return wg_table_new_streams(columns, p, effects, correlation, weights, count, NULL);
+}
+wg_table *wg_table_new_streams(const wg_column_config *columns, int32_t p,
+                      const double *effects, const double *correlation,
+                      const double *weights, int32_t count, const uint32_t *streams) {
     if (!columns || !effects || !correlation || p < 1 || p > 128 || count < 0 ||
         count > 65536 || (count && !weights)) {
         wg_fail("Invalid table configuration dimensions"); return NULL;
@@ -30,6 +34,14 @@ wg_table *wg_table_new(const wg_column_config *columns, int32_t p,
     wg_table *g = calloc(1, sizeof(*g));
     if (!g) { wg_fail("Allocation failed"); return NULL; }
     g->p = p;
+    if (streams) {
+        g->streams = malloc((size_t)p * sizeof(*streams));
+        if (!g->streams) goto allocation;
+        memcpy(g->streams, streams, (size_t)p * sizeof(*streams));
+        for (int j = 0; j < p; ++j)
+            for (int k = 0; k < j; ++k)
+                if (streams[j] == streams[k]) goto invalid;
+    }
     g->columns = malloc((size_t)p * sizeof(*columns));
     g->effects = malloc((size_t)p * p * sizeof(double));
     g->lower = calloc((size_t)p * p, sizeof(double));
@@ -125,7 +137,11 @@ wg_table_batch *wg_table_sample(const wg_table *g, int32_t n, uint32_t seed,
         rng masks = row_rng(seed, offset + (uint32_t)i, UINT64_C(0xd1b54a32d192ed03));
         double independent[128], z[128];
         double *v = b->values + (size_t)i*p, *mean = b->means + (size_t)i*p;
-        for (int j = 0; j < p; ++j) independent[j] = normal(&r);
+        for (int j = 0; j < p; ++j) {
+            if (g->streams) r = stream_rng(seed, offset + (uint32_t)i,
+                UINT64_C(0x5bcd339d180154bb), g->streams[j]);
+            independent[j] = normal(&r);
+        }
         for (int j = 0; j < p; ++j) {
             const wg_column_config *c = g->columns+j;
             z[j] = 0;
@@ -150,7 +166,7 @@ wg_table_batch *wg_table_sample(const wg_table *g, int32_t n, uint32_t seed,
             else if (c->distribution == 3) { mean[j] = location+c->scale; v[j] = location-c->scale*log1p(-u); }
             else if (c->distribution == 4) {
                 mean[j] = c->rate; v[j] = wg_poisson_quantile(u, c->rate);
-            } else if (c->distribution == 5) { mean[j] = sigmoid(location); v[j] = u > 1-mean[j]; }
+            } else if (c->distribution == 5) { mean[j] = wg_sigmoid(location); v[j] = u > 1-mean[j]; }
             else {
                 int k = 0;
                 const double *cdf = g->weights + c->weight_offset;
@@ -172,10 +188,12 @@ wg_table_batch *wg_table_sample(const wg_table *g, int32_t n, uint32_t seed,
             double probability = c->missing_rate;
             if (probability > 0 && probability < 1 && c->missing >= 2) {
                 double driver = c->missing == 2 ? v[c->driver] : v[j];
-                probability = sigmoid(log(probability)-log1p(-probability)+c->missing_strength*driver);
+                probability = wg_sigmoid(log(probability)-log1p(-probability)+c->missing_strength*driver);
             }
             size_t at = (size_t)i*p+j;
             b->probabilities[at] = probability;
+            if (g->streams) masks = stream_rng(seed, offset + (uint32_t)i,
+                UINT64_C(0x32dd9e456db00599), g->streams[j]);
             b->mask[at] = uniform(&masks) < probability;
         }
     }

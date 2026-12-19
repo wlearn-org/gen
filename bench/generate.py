@@ -9,10 +9,31 @@ from wlearn_gen import (
     Generator,
     TableGenerator,
     ClusterGenerator,
+    SurvivalGenerator,
+    RankingGenerator,
+    SeriesGenerator,
+    SequenceGenerator,
+    DriftGenerator,
+    GroupedGenerator,
+    LongitudinalGenerator,
     contaminate,
     generators,
+    from_catalog,
     __version__,
 )
+
+def sample(process, rows, seed):
+    if isinstance(process, SeriesGenerator):
+        ticks = rows // len(process.recipe["params"]["series"])
+        return process.sample(history=ticks * 4 // 5, horizon=ticks // 5, seed=seed)
+    if isinstance(process, (RankingGenerator, GroupedGenerator)):
+        return process.sample([10] * (rows // 10), seed=seed)
+    if isinstance(process, LongitudinalGenerator):
+        return process.sample([10] * (rows // 50), seed=seed)
+    if isinstance(process, SequenceGenerator):
+        return process.sample(rows // 2, seed=seed)
+    return process.sample(rows, seed=seed)
+
 
 results = []
 for name in generators:
@@ -37,6 +58,22 @@ columns = [dict(name=f"x{i}") for i in range(8)] + [
     dict(name="y", parents={"x0": 2, "x1": 1}, scale=0.2),
 ]
 for name, g in [
+    *((name, from_catalog(name)) for name in ("randomFunction", "randomBoundary", "sparseRegression", "sparseClassification", "shortcutShift")),
+    ("survival", SurvivalGenerator([.6, -.4], shape=1.4, scale=4, censoring=[2, 8])),
+    ("uplift", TableGenerator.uplift()),
+    ("bayes_error", ClusterGenerator.from_bayes_error(.1, n_features=4)),
+    ("ranking", RankingGenerator()),
+    ("calibrated", Generator("regression", interaction=2, shuffle_seed=0, target_r2=.65)),
+    ("corruption", Generator("classification", label_transition=[[.8, .2], [.1, .9]])),
+    ("delayed", SequenceGenerator(channels=2, delay=6, distractors=4)),
+    *((name, SeriesGenerator.preset(name)) for name in ("arma", "volatility", "growth", "coupled", "renewal", "localTrend")),
+    ("panel", SeriesGenerator.preset("panel")),
+    ("intermittent", SeriesGenerator.preset("intermittent")),
+    ("drift", DriftGenerator()),
+    *((kind+"Drift", DriftGenerator(kind=kind)) for kind in ("threshold","regression","covariate")),
+    ("longitudinal", LongitudinalGenerator(visits=5, dropout=.1, missing=.05)),
+    ("sequence", SequenceGenerator()),
+    ("grouped", GroupedGenerator()),
     ("mixed_table", TableGenerator(columns, targets=["y"])),
     (
         "correlated_table",
@@ -52,11 +89,11 @@ for name, g in [
     ),
 ]:
     with g:
-        g.sample(100)
+        sample(g, 100, 0)
         timings = []
         for seed in range(5):
             start = time.perf_counter()
-            d = g.sample(10000, seed=seed)
+            d = sample(g, 10000, seed)
             timings.append((time.perf_counter() - start) * 1000)
         results.append(
             dict(

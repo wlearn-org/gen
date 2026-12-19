@@ -2,9 +2,8 @@
 
 import ctypes as ct
 from copy import deepcopy
-import numbers
 import numpy as np
-from ._runtime import _lib, _ptr, _double_ptr
+from ._runtime import _lib, _ptr, _double_ptr, _number, _integer, _vector
 
 __version__ = "0.1.0"
 generators = (
@@ -106,10 +105,14 @@ for _name, _args, _result in (
     ),
     ("free", [_ptr], None),
     ("sample", [_ptr, ct.c_int32, ct.c_uint32], _ptr),
+    ("sample_rows", [_ptr, ct.c_int32, ct.c_uint32, ct.c_uint32], _ptr),
+    ("balance", [_ptr], _double_ptr),
     ("data_free", [_ptr], None),
     ("data", [_ptr, ct.c_int], _double_ptr),
     ("cols", [_ptr], ct.c_int32),
     ("classes", [_ptr], ct.c_int32),
+    ("feature_order", [_ptr], _double_ptr),
+    ("calibration", [_ptr], _double_ptr),
     ("parameters", [_ptr], _double_ptr),
     ("parameter_count", [_ptr], ct.c_int32),
     ("error", [], ct.c_char_p),
@@ -118,14 +121,68 @@ for _name, _args, _result in (
     _fn.argtypes, _fn.restype = _args, _result
 
 
-def _integer(value, name, minimum=0, maximum=0xFFFFFFFF):
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, numbers.Integral)
-        or not minimum <= value <= maximum
-    ):
-        raise ValueError(f"{name} must be an integer in [{minimum}, {maximum}]")
-    return int(value)
+_lib.wg_new_controlled.argtypes = [
+    *_lib.wg_new_extended.argtypes,
+    _double_ptr,
+    ct.c_int32,
+]
+_lib.wg_new_controlled.restype = _ptr
+_CONTROLS = dict(
+    prevalence="prevalence",
+    strength="strength",
+    target_r2="targetR2",
+    snr="snr",
+    shuffle_seed="shuffleSeed",
+    label_transition="labelTransition",
+)
+
+
+def _pack_controls(params):
+    if len(params.keys() & {"noise", "target_r2", "snr"}) > 1:
+        raise ValueError("Choose one of noise, target_r2 or snr")
+    values = {}
+    if "shuffle_seed" in params:
+        values["shuffleSeed"] = _integer(
+            params["shuffle_seed"], 0, 0xFFFFFFFF, "shuffle_seed"
+        )
+    mode = 1 if "target_r2" in params else 2 if "snr" in params else 0
+    target = 0
+    if mode:
+        key = "target_r2" if mode == 1 else "snr"
+        target = values[_CONTROLS[key]] = _number(params[key], key)
+    packed = [values.get("shuffleSeed", -1), mode, target]
+    if "prevalence" in params or "strength" in params:
+        if mode:
+            raise ValueError(
+                "Class calibration and regression targets cannot be combined"
+            )
+        prior = params.get("prevalence", 0.5)
+        values["strength"] = _number(params.get("strength", 1), "strength")
+        if isinstance(prior, (list, tuple, np.ndarray)):
+            prior = _vector(prior, 128, "prevalence")
+            if len(prior) < 3 or _number(
+                params.get("n_classes", len(prior)), "n_classes"
+            ) != len(prior):
+                raise ValueError("Expected one prevalence per class for 3..128 classes")
+            values["prevalence"] = prior
+            packed[1:] = [4, values["strength"], *prior]
+        else:
+            values["prevalence"] = _number(prior, "prevalence")
+            packed[1:] = [3, values["prevalence"], values["strength"]]
+    if "label_transition" in params:
+        t = params["label_transition"]
+        if (
+            not isinstance(t, (list, tuple, np.ndarray))
+            or np.ndim(t) != 2
+            or not 2 <= len(t) <= 128
+        ):
+            raise ValueError("Expected a finite square label_transition matrix")
+        rows = [_vector(row, 128, "label_transition") for row in t]
+        if any(len(row) != len(rows) for row in rows):
+            raise ValueError("Expected a square label_transition matrix")
+        values["labelTransition"] = rows
+        packed.extend(v for row in rows for v in row)
+    return values, (ct.c_double * len(packed))(*packed)
 
 
 class Generator:
@@ -135,22 +192,26 @@ class Generator:
         self._handle = None
         if name not in generators:
             raise ValueError(f"Unknown generator: {name}")
-        unknown = params.keys() - set(_FIELDS) - set(_EXTRA)
+        unknown = params.keys() - set(_FIELDS) - set(_EXTRA) - set(_CONTROLS)
         if unknown:
             raise ValueError(f"Unknown parameters: {sorted(unknown)}")
         config = (ct.c_double * 10)()
         _lib.wg_defaults(generators.index(name), config)
-        self._version = 2 if params.keys() & _EXTRA.keys() else 1
+        controls, packed = _pack_controls(params)
+        if packed[1] == 4:
+            config[3] = len(controls["prevalence"])
+        self._version = (
+            10
+            if packed[1] in (3, 4)
+            else 6
+            if controls
+            else 2
+            if params.keys() & _EXTRA.keys()
+            else 1
+        )
         for key, value in params.items():
-            if key in _EXTRA:
-                continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, numbers.Real)
-                or not np.isfinite(value)
-            ):
-                raise ValueError(f"{key} must be finite")
-            config[_FIELDS.index(key) + 1] = value
+            if key in _FIELDS:
+                config[_FIELDS.index(key) + 1] = _number(value, key)
         opts = _EXTRA | {k: v for k, v in params.items() if k in _EXTRA}
         if (
             opts["sampling"] not in ("balanced", "iid")
@@ -158,64 +219,63 @@ class Generator:
         ):
             raise ValueError("Unknown sampling or noise distribution")
         for key in ("noise_df", "noise_slope", "intercept", "interaction"):
-            value = opts[key]
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, numbers.Real)
-                or not np.isfinite(value)
-            ):
-                raise ValueError(f"{key} must be finite")
-            opts[key] = float(value)
+            opts[key] = _number(opts[key], key)
         weights = opts["class_weights"]
         weights_array = None
         if weights is not None:
             if not isinstance(weights, (list, tuple)) or not 1 <= len(weights) <= 128:
                 raise ValueError("class_weights must be a finite number sequence")
-            if any(
-                isinstance(v, bool)
-                or not isinstance(v, numbers.Real)
-                or not np.isfinite(v)
-                for v in weights
-            ):
-                raise ValueError("class_weights must be a finite number sequence")
-            weights_array = (ct.c_double * len(weights))(*weights)
-            opts["class_weights"] = [float(v) for v in weights]
-        handle = (
-            _lib.wg_new(config)
-            if self._version == 1
-            else _lib.wg_new_extended(
-                config,
-                int(opts["sampling"] == "iid"),
-                _DISTRIBUTIONS.index(opts["noise_distribution"]),
-                opts["noise_slope"],
-                opts["intercept"],
-                opts["interaction"],
-                weights_array,
-                0 if weights is None else len(weights),
-                opts["noise_df"],
-            )
+            opts["class_weights"] = _vector(weights, 128, "class_weights")
+            weights_array = (ct.c_double * len(weights))(*opts["class_weights"])
+        args = (
+            config,
+            int(opts["sampling"] == "iid"),
+            _DISTRIBUTIONS.index(opts["noise_distribution"]),
+            opts["noise_slope"],
+            opts["intercept"],
+            opts["interaction"],
+            weights_array,
+            0 if weights is None else len(weights),
+            opts["noise_df"],
         )
+        if controls:
+            handle = _lib.wg_new_controlled(*args, packed, len(packed))
+        elif self._version == 2:
+            handle = _lib.wg_new_extended(*args)
+        else:
+            handle = _lib.wg_new(config)
         if not handle:
             raise ValueError(_lib.wg_error().decode())
         self._handle = handle
         self._name = name
         self._params = dict(zip(_CANONICAL, list(config)[1:]))
-        if self._version == 2:
+        if self._version != 1:
             self._params.update({_EXTRA_NAMES[k]: v for k, v in opts.items()})
+        if packed[1] in (1, 2):
+            del self._params["noise"]
+        self._params.update(controls)
 
     @classmethod
     def from_recipe(cls, recipe):
         if (
             not isinstance(recipe, dict)
             or type(recipe.get("version")) is not int
-            or recipe["version"] not in (1, 2)
+            or recipe["version"] not in (1, 2, 6, 10)
             or set(recipe) != {"version", "generator", "params"}
             or not isinstance(recipe["params"], dict)
         ):
-            raise ValueError("Expected a version 1 or 2 generator recipe")
+            raise ValueError("Expected a version 1, 2, 6 or 10 generator recipe")
         allowed = dict(zip(_CANONICAL, _FIELDS))
-        if recipe["version"] == 2:
+        if recipe["version"] != 1:
             allowed.update({v: k for k, v in _EXTRA_NAMES.items()})
+        if recipe["version"] in (6, 10):
+            if bool(recipe["params"].keys() & {"prevalence", "strength"}) != (
+                recipe["version"] == 10
+            ):
+                raise ValueError("Incompatible control recipe version")
+            if not recipe["params"].keys() & set(_CONTROLS.values()):
+                raise ValueError("Expected controlled parameters")
+            allowed.update({v: k for k, v in _CONTROLS.items()})
         if recipe["params"].keys() - allowed.keys():
             raise ValueError("Unknown recipe parameter")
         params = dict(_EXTRA) if recipe["version"] == 2 else {}
@@ -244,11 +304,15 @@ class Generator:
             _lib.wg_parameters(self._handle), shape=(count,)
         ).copy()
 
-    def sample(self, n_samples, *, seed=0):
+    def sample(self, n_samples, *, seed=0, offset=None):
         self._check()
-        n = _integer(n_samples, "n_samples", 1, 0x7FFFFFFF)
-        seed = _integer(seed, "seed")
-        data = _lib.wg_sample(self._handle, n, seed)
+        n = _integer(n_samples, 1, 0x7FFFFFFF, "n_samples")
+        seed = _integer(seed, 0, 0xFFFFFFFF, "seed")
+        if offset is None:
+            data = _lib.wg_sample(self._handle, n, seed)
+        else:
+            offset = _integer(offset, 0, 0xFFFFFFFF, "offset")
+            data = _lib.wg_sample_rows(self._handle, n, seed, offset)
         if not data:
             raise ValueError(_lib.wg_error().decode())
         try:
@@ -263,9 +327,48 @@ class Generator:
             truth = {"clean_target": copy(2, (n,)), "parameters": self.parameters}
             if _lib.wg_data(data, 3):
                 truth["probabilities"] = copy(3, (n, classes))
+            if _lib.wg_data(data, 4):
+                truth["original_labels"] = copy(4, (n,)).astype(np.int32)
+            if _lib.wg_data(data, 5):
+                truth["original_probabilities"] = copy(5, (n, classes))
+            order = _lib.wg_feature_order(self._handle)
+            if order:
+                truth["feature_order"] = np.ctypeslib.as_array(
+                    order, shape=(p,)
+                ).astype(np.int32)
             if self._name in ("regression", "classification"):
-                truth["informative_features"] = np.arange(
-                    int(self._params["nInformative"]), dtype=np.int32
+                count = (
+                    0
+                    if self._params.get("strength") == 0
+                    else int(self._params["nInformative"])
+                )
+                truth["informative_features"] = (
+                    np.flatnonzero(truth["feature_order"] < count).astype(np.int32)
+                    if order
+                    else np.arange(count, dtype=np.int32)
+                )
+            calibration = _lib.wg_calibration(self._handle)
+            if calibration:
+                truth["calibration"] = dict(
+                    signal_variance=calibration[0],
+                    noise_variance=calibration[1],
+                    noise=calibration[2],
+                )
+            balance = _lib.wg_balance(self._handle)
+            if balance and classes > 2:
+                values = np.ctypeslib.as_array(balance, shape=(2 * classes + 2,))
+                truth["class_balance"] = dict(
+                    intercept=values[:classes].copy(),
+                    prevalence=values[classes : 2 * classes].copy(),
+                    strength=balance[2 * classes],
+                    bayes_error=balance[2 * classes + 1],
+                )
+            elif balance:
+                truth["class_balance"] = dict(
+                    intercept=balance[0],
+                    strength=balance[1],
+                    prevalence=balance[2],
+                    bayes_error=balance[3],
                 )
             y = copy(1, (n,))
             return {
@@ -277,6 +380,7 @@ class Generator:
                     "sampleSeed": seed,
                     "nSamples": n,
                     "nClasses": classes,
+                    **({"offset": offset} if offset is not None else {}),
                 },
             }
         finally:
@@ -289,6 +393,10 @@ class Generator:
     def probabilities(self, X):
         """Conditional probabilities for softmax or IID Gaussian mixtures."""
         return self._evaluate(X, 1)
+
+    def original_probabilities(self, X):
+        """Conditional probabilities before label transitions."""
+        return self._evaluate(X, 4)
 
     def quantiles(self, X, levels):
         """Conditional quantiles, with columns in the supplied level order."""
@@ -312,7 +420,7 @@ class Generator:
                 "Expected a nonempty numeric matrix with the process feature count"
             )
         n = x.shape[0]
-        width = int(self._params["nClasses"]) if operation == 1 else 1
+        width = int(self._params["nClasses"]) if operation in (1, 4) else 1
         q = None
         if operation == 2:
             q = np.asarray(levels)
@@ -340,10 +448,10 @@ class Generator:
             out.ctypes.data_as(_double_ptr),
         ):
             raise ValueError(_lib.wg_error().decode())
-        return out if operation in (1, 2) else out[:, 0]
+        return out if operation in (1, 2, 4) else out[:, 0]
 
     def dispose(self):
-        if self._handle:
+        if getattr(self, "_handle", None):
             _lib.wg_free(self._handle)
             self._handle = None
 
@@ -357,5 +465,17 @@ class Generator:
     def __del__(self):
         self.dispose()
 
+
+from ._benchmarks import (  # noqa: E402,F401
+    DriftGenerator,
+    SequenceGenerator,
+    GroupedGenerator,
+    LongitudinalGenerator,
+)
+from ._catalog import catalog, capabilities, from_catalog, sample_catalog  # noqa: E402,F401
+from ._series import SeriesGenerator  # noqa: E402,F401
 from ._table import TableGenerator  # noqa: E402,F401
 from ._cloud import ClusterGenerator, contaminate  # noqa: E402,F401
+from ._tasks import RankingGenerator, SurvivalGenerator  # noqa: E402,F401
+from ._sweep import sweep, sweep_grid  # noqa: E402,F401
+from ._designs import FunctionGenerator, SparseGenerator, ShiftGenerator  # noqa: E402,F401

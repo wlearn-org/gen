@@ -1,0 +1,53 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      EMCC_CORES: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 5.0.2
+      - name: Install build and test dependencies
+        run: |
+          npm install --prefix js
+          npm install --prefix temp/tools --no-save playwright typescript@5
+          node temp/tools/node_modules/playwright/cli.js install --with-deps chromium
+          python -m pip install 'setuptools>=77' wheel build twine numpy pytest scipy
+      - name: Test C, Node, Python and cross-runtime parity
+        run: make -j1 test test-sanitize PYTHON=python
+      - name: Build and check the distributions
+        run: |
+          mkdir -p temp/artifacts
+          npm pack ./js --ignore-scripts --pack-destination temp/artifacts
+          python -m build --outdir temp/artifacts py
+          python test/audit.py
+          python -m twine check --strict temp/artifacts/*.whl temp/artifacts/*.tar.gz
+      - name: Exercise installed packages in Chromium, Workers, TypeScript and README examples
+        run: |
+          npm install --prefix temp/consumer --ignore-scripts --no-save "$PWD"/temp/artifacts/*.tgz
+          python -m pip install --no-deps temp/artifacts/*.whl
+          export NODE_PATH="$PWD/temp/consumer/node_modules"
+          export WLEARN_GEN_PACKAGE="$NODE_PATH/@wlearn/gen"
+          export WLEARN_PLAYWRIGHT="$PWD/temp/tools/node_modules/playwright"
+          node test/test-browser.js
+          sed "s|'../js'|'@wlearn/gen'|g" test/types.ts > temp/consumer/types.ts
+          temp/tools/node_modules/.bin/tsc --strict --noEmit --target es2020 --module commonjs temp/consumer/types.ts
+          python test/readme.py

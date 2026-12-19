@@ -1,8 +1,5 @@
-const { engine, invalid, uint32, plain, arrayOf, finiteMatrix, registerHandle, unregisterHandle } = require('./runtime.js')
+const { engine, invalid, uint32, fields, arrayOf, finiteMatrix, registerHandle, unregisterHandle } = require('./runtime.js')
 const clone = value => JSON.parse(JSON.stringify(value))
-function fields(o, keys) {
-  if (!plain(o) || Object.keys(o).some(k => !keys.includes(k))) throw invalid('Unknown configuration fields')
-}
 function finite(v) { return typeof v === 'number' && Number.isFinite(v) }
 function matrix(value, rows, cols) {
   if (!finiteMatrix(value, rows, cols)) throw invalid('Invalid finite matrix')
@@ -47,6 +44,15 @@ class ClusterGenerator {
       if (!ptr) throw invalid(m.UTF8ToString(m._wg_error()))
       return new ClusterGenerator(engine, m, ptr, recipe)
     } finally { allocations.forEach(ptr => m._free(ptr)) }
+  }
+  static async fromBayesError(error, options = {}) {
+    fields(options, ['nFeatures'])
+    const { nFeatures = 2 } = options
+    if (!finite(error) || !Number.isInteger(nFeatures) || nFeatures < 1 || nFeatures > 128) throw invalid('Invalid Bayes error or feature count')
+    const m = await engine()
+    const center = m._wg_bayes_center(error, nFeatures)
+    if (!finite(center)) throw invalid(m.UTF8ToString(m._wg_error()))
+    return ClusterGenerator.create([Array(nFeatures).fill(-center), Array(nFeatures).fill(center)])
   }
   static fromRecipe(recipe) {
     fields(recipe, ['version', 'generator', 'params'])
